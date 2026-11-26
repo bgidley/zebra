@@ -29,6 +29,8 @@ dependencies = [
     "cryptography>=50.0.2",
     # Nostr transport for the Commons (#246). Alpha: only zebra_agent/commons/nostr.py imports it.
     "nostr-sdk>=0.45.1,<0.46",
+    # Relay WebSocket through an HTTP CONNECT proxy with the system CAs (#338): commons/ws_proxy.py.
+    "websockets>=15.0",
 ]
 
 [tool.uv.sources]
