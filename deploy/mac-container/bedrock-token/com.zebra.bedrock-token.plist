@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Zebra work: host-side Bedrock token bridge (WZ6, #340). Runs at login and every 30 minutes.
+     Replace the four __PLACEHOLDERS__ and install as described in
+     specs/work-zebra-mac-runbook.md. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zebra.bedrock-token</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__UV__</string>
+    <string>run</string>
+    <string>--script</string>
+    <string>__SCRIPT__</string>
+    <string>--mode</string>
+    <string>key</string>
+    <string>--profile</string>
+    <string>__AWS_PROFILE__</string>
+    <string>--region</string>
+    <string>__AWS_REGION__</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/zebra-bedrock-token.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/zebra-bedrock-token.log</string>
+</dict>
+</plist>

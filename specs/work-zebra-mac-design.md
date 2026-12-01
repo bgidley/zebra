@@ -13,7 +13,7 @@ order are on the tracking issue #334. This file holds the technical detail, one 
 | WZ3 egress allowlist proxy | #337 | Pending |
 | WZ4 sync relay through CONNECT | #338 | Implemented; squid-tested locally (gated), live check in WZ5 |
 | WZ5 pair the work Mac, live E2E | #339 | Pending |
-| WZ6 host-side Bedrock token bridge | #340 | Pending |
+| WZ6 host-side Bedrock token bridge | #340 | Implemented, unit-tested; live check in WZ5 |
 
 ## WZ1: Bedrock LLM provider (#335)
 
@@ -133,3 +133,46 @@ CONNECT proxy". Dependency: `websockets`.
 **Risks.** Python callbacks run on the event loop bound by `uniffi_set_event_loop`; a socket that
 outlives its loop is rebuilt by the reset path. The squid integration test is gated
 (`ZEBRA_SYNC_RELAY_IT`) and is not run in CI. The CI unit tests use an in-process CONNECT proxy.
+
+## WZ6: Host-side Bedrock token bridge (#340)
+
+### Goal and scope
+The sandbox calls Bedrock with a short-lived, Bedrock-only credential, never the SSO session or
+`~/.aws`. A job on the macOS host writes it to a folder the sandbox mounts read-only. Not in scope:
+wiring into the launcher (WZ2, #336), live verification on the Mac (WZ5, #339).
+
+### Data model
+None. One file, `~/Library/Application Support/ZebraWork/bridge/bedrock-token` (0600), in a WZ1
+format: key mode `{"token": "<bedrock api key>", "expires_at": "<ISO-8601 Z>"}`, session mode the
+`credential_process` JSON.
+
+### Interface
+`deploy/mac-container/bedrock-token/bedrock_token.py` (`uv run --script`; deps `boto3`,
+`aws-bedrock-token-generator>=1.1.0`; `aws` CLI v2 only for session mode):
+`--mode key|session` (default key), `--profile` (else `AWS_PROFILE`), `--region` (else
+`AWS_REGION`; key mode), `--out` (default the path above). Exit 0 written, 1 SSO unusable, 2 usage.
+`run(mode, profile, region, out, mint=, export=, now=)` takes its commands as arguments (tests).
+`com.zebra.bedrock-token.plist`: `RunAtLoad` + `StartInterval` 1800, placeholders filled by `sed`.
+
+### Control flow
+Key mode: `boto3.Session(profile)` resolves the SSO credentials (a fetch or refresh happens here),
+`provide_token(expiry=12h)` signs a presigned-URL key with them; `expires_at` = min(now + 12 h,
+credentials expiry) because a presigned request is not valid past its signing credentials. Session
+mode runs `aws configure export-credentials --format process` and validates the JSON and its
+`Expiration`. Any botocore / CLI failure or an already-expired result is `SessionExpired`: nothing
+is written, the previous file stays (Zebra then sees its expiry and raises the WZ1 auth error and
+owner notice) and the job logs "run `aws sso login --profile X`". Writing: temp file in the same
+directory, `fchmod 0600`, `fsync`, `os.replace`; a failure removes the temp file and keeps the old
+one. Zebra re-reads on mtime change, so rotation needs no restart. Mount the directory, not the file.
+
+### Configuration
+Sandbox: `ZEBRA_BEDROCK_TOKEN_FILE=/bridge/bedrock-token`, `ZEBRA_BEDROCK_SSO_PROFILE`, bridge
+folder mounted `:ro` (to be wired by WZ2; runbook has the exact flags).
+
+### Open questions and risks
+- `credentials._expiry_time` (botocore) is private; without it the cap is 12 h and the signature's
+  own validity still bounds the key.
+- Organisation policy may disable Bedrock API keys: `--mode session` is a full-scope short-term
+  session in the sandbox's reach (weaker isolation; stated in the runbook).
+- The launchd `PATH` is minimal; `uv` is given as an absolute path and `aws` found via the plist PATH.
+- Live checks (no `~/.aws` in the container, `aws sso logout` message): WZ5.
