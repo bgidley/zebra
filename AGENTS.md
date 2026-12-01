@@ -793,6 +793,7 @@ See `zebra-agent/AGENTS.md` and `zebra-agent-web/AGENTS.md` for cost tracking fl
 | `COMMONS_RECEIPT_PUBKEY` | `ZEBRA_COMMONS_RECEIPT_PUBKEY` | — | Canonical public relay's operator key trusted for offer receipts (#231) |
 | `ONBOARDING_ENABLED` | `ZEBRA_ONBOARDING_ENABLED` | false | Anonymous `/onboarding/` wizard; also needs the owner's switch on `/onboarding/manage/`. Caps and limits: `ZEBRA_ONBOARDING_*` in `specs/onboarding-design.md` (#276) |
 | `SYNC_RECEIPT_PUBKEY` | `ZEBRA_SYNC_RECEIPT_PUBKEY` | — | Relay operator key trusted for receipts (revocation by receipt order); the operator secret is only the sidecar's `ZEBRA_SYNC_OPERATOR_SECRET` (#246) |
+| — | `ZEBRA_SYNC_PROXY` | `HTTPS_PROXY` | HTTP CONNECT proxy for relay connections (`off` = direct; `NO_PROXY` honoured); through it relay TLS trusts `SSL_CERT_FILE` (#338) |
 | — | `ZEBRA_SYNC_DIRECTION` | both | Skill sync direction of this device: `send` / `receive` / `both` / `off` (unknown → `off`); read by `SyncService` (#236) |
 | — | `ZEBRA_SYNC_CONFIDENTIAL_PATTERNS` | — | Extra regexes (codenames, domains; one per line or `;;`-separated) that block sending a workflow from this device (#236) |
 | `COMMONS_DREAM_ENABLED` | `ZEBRA_COMMONS_DREAM_ENABLED` | true | Dream-cycle Commons step (#235); inert without `ZEBRA_COMMONS_RELAYS` ("Commons off"). Read by `zebra_tasks/commons/dream.py`, like the rest of this group |

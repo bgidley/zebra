@@ -11,7 +11,7 @@ order are on the tracking issue #334. This file holds the technical detail, one 
 | WZ1 Bedrock LLM provider | #335 | Implemented, unit-tested; live check in WZ5 |
 | WZ2 sandbox on Apple container | #336 | Pending |
 | WZ3 egress allowlist proxy | #337 | Pending |
-| WZ4 sync relay through CONNECT | #338 | Pending |
+| WZ4 sync relay through CONNECT | #338 | Implemented; squid-tested locally (gated), live check in WZ5 |
 | WZ5 pair the work Mac, live E2E | #339 | Pending |
 | WZ6 host-side Bedrock token bridge | #340 | Pending |
 
@@ -104,3 +104,32 @@ on its allowlist; `test_egress_proxy_clients.py` checks Bedrock and the owner we
 - Thinking models on Converse: their `reasoningContent` is not replayed in a multi-turn tool loop.
   If Bedrock insists on it, `Message` will need to carry the blocks (check live in WZ5).
 - Only unit-tested with botocore `Stubber`; the live call and `aws sso logout` check are in WZ5.
+
+## WZ4: Sync relay through an HTTP CONNECT proxy (#338)
+
+**Goal.** The private sync relay (`wss://…/relay/sync`, #246) is reachable through the WZ3 egress
+squid and a corporate proxy beyond it. Out of scope: SOCKS proxies, a custom CA for direct relay
+connections.
+
+**Spike (nostr-sdk 0.45.1).** nostr-sdk's `Proxy` is SOCKS5 only, and its rustls uses compiled-in
+roots, so it ignores `SSL_CERT_FILE`. Its `CustomWebSocketTransport` hook lets Python open the socket.
+Full table: `openspec/changes/archive/2026-12-01-relay-connect-proxy/design.md`.
+
+**Interfaces.** `zebra_agent/commons/relay_proxy.py` `relay_proxy(url, env)`: `ZEBRA_SYNC_PROXY`
+(`off` / `none` / `direct` = direct), else `HTTPS_PROXY` / `https_proxy`, with the relay host in
+`NO_PROXY` meaning direct. Only `http(s)://` proxies, `user:pass@` allowed. With a proxy,
+`NostrSdkTransport` installs `ProxiedWebSocketTransport` (`nostr.py`, on `websockets`): it tunnels with
+CONNECT, and Python `ssl` checks TLS, so the WZ3 combined bundle in `SSL_CERT_FILE` is trusted.
+nostr-sdk still runs the protocol. With no proxy, nostr-sdk's own transport is used, as before. The
+proxy applies to every relay connection: private sync, public Commons and the receipt signer.
+
+**Control flow.** A refused CONNECT (403 or 407) or a dead proxy is a `RelayUnavailable`. Events stay
+in the outbox and are never sent direct. Sockets are closed before the client shuts down.
+
+**Configuration / ops.** The relay host must be on the WZ3 egress allowlist (`CONNECT <host>:443`)
+and on the corporate allowlist. Runbook: `specs/commons-sync-relay-runbook.md` § "Behind an HTTP
+CONNECT proxy". Dependency: `websockets`.
+
+**Risks.** Python callbacks run on the event loop bound by `uniffi_set_event_loop`; a socket that
+outlives its loop is rebuilt by the reset path. The squid integration test is gated
+(`ZEBRA_SYNC_RELAY_IT`) and is not run in CI. The CI unit tests use an in-process CONNECT proxy.

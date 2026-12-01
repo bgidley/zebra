@@ -10,6 +10,10 @@ Two quirks of nostr-sdk 0.45 shape this module:
   ``uniffi_set_event_loop``; every call here sets it to the running loop first.
 - A client left open at interpreter exit can crash the process, so ``close()`` always shuts it
   down.
+- It speaks only SOCKS5 and trusts only its compiled-in roots (spike, #338). When a CONNECT proxy
+  applies (``relay_proxy.py``) the client gets :class:`ProxiedWebSocketTransport` instead: the
+  socket is opened by ``websockets`` (HTTP CONNECT, Python ``ssl``, so ``SSL_CERT_FILE`` is
+  trusted) and nostr-sdk still does the protocol. With no proxy its own transport is used.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from typing import Any
 import nostr_sdk as _n
 
 from zebra_agent.commons.relay import RelayTransport, RelayUnavailable, SendResult
+from zebra_agent.commons.relay_proxy import redact, relay_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -69,22 +74,114 @@ def _bind_loop() -> None:
     _n.uniffi_set_event_loop(asyncio.get_running_loop())
 
 
+class _Adapter(_n.WebSocketAdapter):
+    """One open ``websockets`` connection, as nostr-sdk's ``WebSocketAdapter``."""
+
+    def __init__(self, ws):
+        self._ws = ws
+
+    async def send(self, msg: _n.WebSocketMessage) -> None:
+        if msg.is_TEXT():
+            await self._ws.send(msg.text)
+        elif msg.is_BINARY():
+            await self._ws.send(msg.bytes)
+        elif msg.is_CLOSE():
+            await self._ws.close()
+        # PING / PONG: support_ping() is False, and websockets keeps the connection alive itself.
+
+    async def recv(self) -> _n.WebSocketMessage | None:
+        from websockets.exceptions import ConnectionClosed
+
+        try:
+            data = await self._ws.recv()
+        except ConnectionClosed:
+            return None
+        if isinstance(data, str):
+            return _n.WebSocketMessage.TEXT(data)
+        return _n.WebSocketMessage.BINARY(data)
+
+    async def close_connection(self) -> None:
+        await self._ws.close()
+
+
+class ProxiedWebSocketTransport(_n.CustomWebSocketTransport):
+    """nostr-sdk WebSocket transport that tunnels through *proxy* with HTTP CONNECT."""
+
+    def __init__(self, proxy: str, *, timeout: float = 10.0):
+        self.proxy = proxy
+        self.timeout = timeout
+        self._open: list[Any] = []
+
+    def __repr__(self) -> str:
+        return f"ProxiedWebSocketTransport({redact(self.proxy)!r})"
+
+    def support_ping(self) -> bool:
+        return False
+
+    async def connect(self, url: str, proxy: _n.SocketAddr | None) -> _n.WebSocketAdapterWrapper:
+        from websockets.asyncio.client import connect
+
+        # max_size=None: nostr-sdk enforces its own relay message limits.
+        ws = await connect(url, proxy=self.proxy, open_timeout=self.timeout, max_size=None)
+        logger.debug("Relay %s connected through proxy %s", url, redact(self.proxy))
+        self._open = [w for w in self._open if w.state.name != "CLOSED"] + [ws]
+        return _n.WebSocketAdapterWrapper(_Adapter(ws))
+
+    async def close_all(self) -> None:
+        """Close the sockets first, so nostr-sdk's pending ``recv`` returns before shutdown
+        (a future dropped after the event loop closed logs an unraisable error)."""
+        sockets, self._open = self._open, []
+        for ws in sockets:
+            try:
+                await ws.close()
+            except Exception as e:  # noqa: BLE001 - closing a dead socket
+                logger.debug("proxied relay socket close failed: %s", e)
+        if sockets:
+            await asyncio.sleep(0.1)  # let nostr-sdk see the end of the stream
+
+
+_FROM_ENV: Any = object()
+
+
 class NostrSdkTransport(RelayTransport):
     """One relay over nostr-sdk, authenticating (NIP-42) with *auth_secret* when asked.
 
     strfry asks for AUTH when a NIP-70 protected event arrives; the client answers with the
     device key and resends.
+
+    *proxy* is an HTTP CONNECT proxy URL; by default it comes from the environment
+    (``relay_proxy``: ``ZEBRA_SYNC_PROXY``, else ``HTTPS_PROXY``, honouring ``NO_PROXY``).
+    ``None`` connects directly.
     """
 
-    def __init__(self, url: str, auth_secret: str | None = None, *, timeout: float = 10.0):
+    def __init__(
+        self,
+        url: str,
+        auth_secret: str | None = None,
+        *,
+        timeout: float = 10.0,
+        proxy: str | None = _FROM_ENV,
+    ):
         self.url = url
         self.timeout = timeout
+        self.proxy = relay_proxy(url) if proxy is _FROM_ENV else proxy
         self._auth_secret = auth_secret
         self._client: _n.Client | None = None
+        self._ws_transport: ProxiedWebSocketTransport | None = None
         self._relay_url = _n.RelayUrl.parse(url)
 
     def __repr__(self) -> str:
-        return f"NostrSdkTransport({self.url!r})"
+        via = f", proxy={redact(self.proxy)!r}" if self.proxy else ""
+        return f"NostrSdkTransport({self.url!r}{via})"
+
+    def _builder(self) -> _n.ClientBuilder:
+        builder = _n.ClientBuilder().connect_timeout(timedelta(seconds=self.timeout))
+        if self.proxy:
+            self._ws_transport = ProxiedWebSocketTransport(self.proxy, timeout=self.timeout)
+            builder = builder.websocket_transport(self._ws_transport)
+        if self._auth_secret:
+            builder = builder.authenticator(_n.SignerAuthenticator(_keys(self._auth_secret)))
+        return builder
 
     async def _connected(self) -> _n.Client:
         """A connected client. After an outage the old one is dropped and a fresh one built,
@@ -93,10 +190,7 @@ class NostrSdkTransport(RelayTransport):
         if self._client is not None and not await self._is_connected(self._client):
             await self._reset()
         if self._client is None:
-            builder = _n.ClientBuilder().connect_timeout(timedelta(seconds=self.timeout))
-            if self._auth_secret:
-                builder = builder.authenticator(_n.SignerAuthenticator(_keys(self._auth_secret)))
-            self._client = builder.build()
+            self._client = self._builder().build()
             await self._client.add_relay(self._relay_url)
         output = await self._client.try_connect(timedelta(seconds=self.timeout))
         if output.failed or not await self._is_connected(self._client):
@@ -116,6 +210,9 @@ class NostrSdkTransport(RelayTransport):
 
     async def _reset(self) -> None:
         client, self._client = self._client, None
+        ws_transport, self._ws_transport = self._ws_transport, None
+        if ws_transport is not None:
+            await ws_transport.close_all()
         if client is not None:
             try:
                 await client.shutdown()

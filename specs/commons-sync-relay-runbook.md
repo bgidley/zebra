@@ -134,6 +134,26 @@ On the work deployment (a dev instance, or another host; never the prod port):
 4. Restart work. Within a daemon tick both devices publish their certs and learn each other's
    from the relay (`podman logs zebra-daemon | grep "learnt certs"`).
 
+### Behind an HTTP CONNECT proxy (work Zebra, #338)
+
+A deployment whose only way out is a proxy (the work Mac: WZ3 egress squid, #337, maybe chained
+to a corporate proxy) reaches the relay through it:
+
+1. **Allowlists.** Put the relay host `<host>` (port 443) on the WZ3 egress allowlist and, if
+   there is a corporate proxy, ask for it on the corporate allowlist too. The proxy must allow
+   `CONNECT <host>:443` and keep long-lived tunnels open (WebSocket).
+2. **Proxy.** Relay connections use `ZEBRA_SYNC_PROXY` (`http://egress:3128`; `user:pass@` if
+   the proxy needs it), else `HTTPS_PROXY` / `https_proxy`. A relay host in `NO_PROXY` /
+   `no_proxy` is direct; `ZEBRA_SYNC_PROXY=off` forces direct. This covers every relay
+   connection (private sync, public Commons, receipt signer). Only `http(s)://` CONNECT proxies:
+   SOCKS is refused at start-up (`Skill sync: could not build the sync service`).
+3. **CA.** Through a proxy, relay TLS is checked by Python `ssl`, so a TLS-inspecting corporate
+   proxy works once its CA is in `SSL_CERT_FILE` (WZ3 `ZEBRA_EXTRA_CA_FILE` builds that bundle).
+   A direct connection uses nostr-sdk's built-in roots and ignores `SSL_CERT_FILE`.
+4. **Check.** `podman logs zebra-daemon | grep "Skill sync on"`, then a share as in step 7; the
+   egress log shows `TCP_TUNNEL/200 … CONNECT <host>:443`. A refused CONNECT (`403`, `407`) shows
+   in the daemon log as `Sync relay unreachable (… 407 …): queued …`; events stay queued and are never sent direct.
+
 ## 7. Manual E2E check (closes #246)
 
 1. **Share arrives.** At work, run a workflow twice (or save one and run the dream cycle);

@@ -5,8 +5,12 @@ and write policy on a random loopback port, never the prod relay or port 8000. T
 signer runs in-process over the policy's journal. Skips with a reason when podman or the image
 is missing, and in CI unless ``ZEBRA_SYNC_RELAY_IT=1`` (CI shares the prod host).
 
+Every relay test runs twice: direct, and through a throwaway squid HTTP CONNECT proxy (#338,
+WZ4; the work Zebra's egress). The squid run skips when its image is missing.
+
 Run it: ``uv run pytest zebra-agent/tests/test_sync_relay_integration.py -v``
-(``podman pull docker.io/dockurr/strfry:latest`` once).
+(``podman pull`` once: ``docker.io/dockurr/strfry:latest`` and
+``docker.io/ubuntu/squid:6.6-24.04_edge``).
 """
 
 from __future__ import annotations
@@ -48,6 +52,7 @@ from zebra_agent.storage.trust import InMemoryTrustStore
 REPO = Path(__file__).resolve().parents[2]
 RELAY_DIR = REPO / "deploy" / "podman" / "sync-relay"
 IMAGE = "docker.io/dockurr/strfry:latest"
+SQUID_IMAGE = "docker.io/ubuntu/squid:6.6-24.04_edge"
 
 
 def _skip_reason() -> str | None:
@@ -59,6 +64,12 @@ def _skip_reason() -> str | None:
     if found.returncode != 0:
         return f"{IMAGE} is not pulled (podman pull {IMAGE})"
     return None
+
+
+def _image_exists(image: str) -> bool:
+    if shutil.which("podman") is None:
+        return False
+    return subprocess.run(["podman", "image", "exists", image], capture_output=True).returncode == 0
 
 
 pytestmark = pytest.mark.skipif(_skip_reason() is not None, reason=_skip_reason() or "")
@@ -157,10 +168,75 @@ class Relay:
         return [json.loads(line) for line in self.journal.read_text().splitlines()]
 
 
+class Squid:
+    """A throwaway squid HTTP CONNECT proxy on a random loopback port (host network)."""
+
+    def __init__(self, root: Path):
+        self.port = _free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.name = f"zebra-sync-squid-{uuid.uuid4().hex[:8]}"
+        root.mkdir(parents=True)
+        self.conf = root / "squid.conf"
+        self.conf.write_text(
+            f"http_port 127.0.0.1:{self.port}\n"
+            "acl relay_ports port 1-65535\n"
+            "http_access deny !CONNECT\n"  # tunnels only, like the WZ3 egress
+            "http_access allow CONNECT relay_ports\n"
+            "http_access deny all\n"
+            "access_log stdio:/dev/stdout\n"
+            "cache deny all\n"
+        )
+
+    def start(self) -> None:
+        subprocess.run(
+            [
+                "podman", "run", "-d", "--name", self.name, "--network=host",
+                "-v", f"{self.conf}:/etc/squid/squid.conf:ro,Z",
+                SQUID_IMAGE,
+            ],
+            check=True, capture_output=True, timeout=60,
+        )  # fmt: skip
+        _wait_port(self.port, up=True, timeout=30)
+
+    def tunnels(self) -> list[str]:
+        """CONNECT targets squid tunnelled (``TCP_TUNNEL/200`` access-log lines)."""
+        logs = subprocess.run(
+            ["podman", "logs", self.name], capture_output=True, text=True, timeout=60
+        )
+        lines = (logs.stdout + logs.stderr).splitlines()
+        return [ln.split(" CONNECT ")[1].split()[0] for ln in lines if "TCP_TUNNEL/200" in ln]
+
+    def remove(self) -> None:
+        subprocess.run(
+            ["podman", "rm", "-f", "-t", "0", self.name], capture_output=True, timeout=60
+        )
+
+
+@pytest.fixture(params=["direct", "squid"])
+def proxy(request, tmp_path):
+    """None (direct), or a running squid every relay connection tunnels through."""
+    if request.param == "direct":
+        yield None
+        return
+    if not _image_exists(SQUID_IMAGE):
+        pytest.skip(f"{SQUID_IMAGE} is not pulled (podman pull {SQUID_IMAGE})")
+    squid = Squid(tmp_path / "squid")
+    squid.start()
+    try:
+        yield squid
+    finally:
+        squid.remove()
+
+
 @pytest.fixture
-async def world(tmp_path, llm):  # noqa: F811 - the e2e fixture
+async def world(tmp_path, llm, proxy, monkeypatch):  # noqa: F811 - the e2e fixture
     """One Zebra, home (unobserved) and work (observed) deployments, a real private relay."""
     from zebra_agent.commons.nostr import NostrSdkTransport
+
+    for name in ("ZEBRA_SYNC_PROXY", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    if proxy is not None:  # the way the work Zebra configures it: the environment
+        monkeypatch.setenv("HTTPS_PROXY", proxy.url)
 
     zebra_secret = keys.generate_secret_key()
     zebra_pubkey = keys.public_key(zebra_secret)
@@ -219,6 +295,7 @@ async def world(tmp_path, llm):  # noqa: F811 - the e2e fixture
     signer = ReceiptSigner(relay.journal, tmp_path / "signer.json", signer_client, operator)
     world = type("World", (), {})()
     world.relay, world.device, world.signer = relay, device, signer
+    world.proxy, world.clients = proxy, clients
     world.zebra_secret, world.secrets, world.certs = zebra_secret, secrets, certs
     world.operator_pubkey = keys.public_key(operator)
     try:
@@ -276,6 +353,22 @@ async def test_work_workflow_reaches_home_encrypted_with_receipts(world):
     )
     order = receipt_order(receipts, world.operator_pubkey)
     assert order[stored.id] == 3
+    await _assert_tunnelled(world)
+
+
+async def _assert_tunnelled(world) -> None:
+    """Through squid, every relay connection was a CONNECT tunnel to the relay.
+
+    squid logs a tunnel when it closes, so the clients are closed first."""
+    if world.proxy is None:
+        return
+    for c in world.clients:
+        await c.close()
+    tunnels, deadline = [], time.time() + 10
+    while not tunnels and time.time() < deadline:
+        await asyncio.sleep(0.5)
+        tunnels = world.proxy.tunnels()
+    assert tunnels and set(tunnels) == {f"127.0.0.1:{world.relay.port}"}
 
 
 async def test_relay_rejects_what_the_policy_forbids(world):
@@ -344,6 +437,7 @@ async def test_revoked_device_rejected_by_receipt_order(world):
     # Without receipts (the S1 rule) the same event would be rejected.
     home.sync.receipt_pubkey = None
     assert home.sync.verify(early).reason == "revoked"
+    await _assert_tunnelled(world)
 
 
 def test_retention_command_runs(world):

@@ -169,7 +169,14 @@ EXEMPT = {
     "zebra-tasks/zebra_tasks/notifications/smtp_email.py": (
         "SMTP cannot use an HTTP proxy; unsupported in the work sandbox (runbook)"
     ),
-    "zebra-agent/zebra_agent/commons/nostr.py": "relay transport; proxy support is #338",
+    "zebra-agent/zebra_agent/commons/nostr.py": (
+        "relay transport: with a proxy (relay_proxy.py) the socket is opened by websockets with "
+        "an explicit CONNECT proxy URL, since nostr-sdk only speaks SOCKS5 (#338; "
+        "zebra-agent/tests/test_relay_proxy.py)"
+    ),
+    "zebra-agent/zebra_agent/commons/relay_proxy.py": (
+        "resolves the relay proxy from ZEBRA_SYNC_PROXY / HTTPS_PROXY / NO_PROXY (#338)"
+    ),
 }
 
 FORBIDDEN_CLIENT_ARGS = re.compile(r"trust_env\s*=\s*False|\bproxy\s*=|\bproxies\s*=|\bmounts\s*=")
