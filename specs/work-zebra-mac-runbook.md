@@ -1,7 +1,7 @@
 # Work Zebra on the Mac: runbook
 
 Operator notes for the work Zebra (tracking #334). Sections are added per ticket; this file holds
-the egress proxy (WZ3, #337). Design lives in `specs/work-zebra-mac-design.md` once #335 lands
+the egress proxy (WZ3, #337) and the Bedrock token bridge (WZ6, #340). Design lives in `specs/work-zebra-mac-design.md` once #335 lands
 it; until then see the issues and `openspec/changes/egress-proxy-corporate-ca/`.
 
 ## Egress proxy (`zebra-egress`, WZ3 #337)
@@ -108,3 +108,91 @@ client library or `trust_env=False`.
 `ZEBRA_SQUID_TEST=1 uv run pytest tests/egress` builds the image with Podman and drives it with
 raw CONNECT requests (the `egress-squid` CI job). `tests/egress/test_extra_ca.py` covers the CA
 bundle and an httpx call through a TLS-inspecting proxy stand-in.
+
+## Bedrock token bridge (WZ6, #340)
+
+Zebra in the sandbox never holds the owner's SSO session or `~/.aws`. A job on the **host**
+turns the SSO session into a short-lived, Bedrock-only credential and writes it to a folder the
+sandbox mounts read-only. Source: `deploy/mac-container/bedrock-token/` (`bedrock_token.py`,
+`com.zebra.bedrock-token.plist`).
+
+### Host dependencies
+
+`uv` (the script is a `uv run --script` with inline deps `boto3` and `aws-bedrock-token-generator`,
+fetched on first run) and a working SSO profile in `~/.aws/config` (`sso_session`). The AWS CLI v2
+is needed only for `--mode session`.
+
+### Install
+
+```
+mkdir -p ~/Library/Application\ Support/ZebraWork/bridge
+chmod 700 ~/Library/Application\ Support/ZebraWork/bridge
+aws sso login --profile <profile>
+uv run --script deploy/mac-container/bedrock-token/bedrock_token.py --profile <profile> --region <region>   # try it once
+sed -e "s|__UV__|$(command -v uv)|" -e "s|__SCRIPT__|$PWD/deploy/mac-container/bedrock-token/bedrock_token.py|" \
+    -e "s|__AWS_PROFILE__|<profile>|" -e "s|__AWS_REGION__|<region>|" \
+    deploy/mac-container/bedrock-token/com.zebra.bedrock-token.plist > ~/Library/LaunchAgents/com.zebra.bedrock-token.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.zebra.bedrock-token.plist
+```
+
+It runs at login and every 30 minutes; the log is `/tmp/zebra-bedrock-token.log`. Uninstall with
+`launchctl bootout gui/$(id -u)/com.zebra.bedrock-token`. launchd has no shell PATH: the plist sets
+`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`; add the AWS CLI's directory if it lives elsewhere.
+
+### What zebra-work.sh (#336) must pass
+
+Mount the **directory** (a rename changes the file's inode, so never mount the file) read-only into
+web and daemon, and point Zebra at the file:
+
+```
+web, daemon:  -v "$HOME/Library/Application Support/ZebraWork/bridge:/bridge:ro"
+              -e ZEBRA_LLM_PROVIDER=bedrock  -e AWS_REGION=<region>
+              -e ZEBRA_BEDROCK_TOKEN_FILE=/bridge/bedrock-token
+              -e ZEBRA_BEDROCK_SSO_PROFILE=<profile>      # only names the profile in the error message
+```
+
+Do **not** mount `~/.aws` and do not pass `AWS_*` keys. Zebra re-reads the file when it changes, so
+rotation needs no restart. `bedrock-runtime.<region>.amazonaws.com` must be on the egress allowlist.
+
+### Daily routine
+
+SSO sessions last hours (set by your organisation), so once a day: `aws sso login --profile <profile>`.
+The next job run (within 30 minutes; or force one with
+`launchctl kickstart gui/$(id -u)/com.zebra.bedrock-token`) writes a fresh token.
+
+When the session has expired the job writes nothing, leaves the previous file in place, logs
+"run `aws sso login --profile X`" and exits 1. Zebra keeps working until the old token's own
+expiry, then a goal's LLM call fails with "AWS session expired — run `aws sso login --profile X`"
+and the owner notice (WZ1) goes out.
+
+### Checking the token's age
+
+```
+ls -l ~/Library/Application\ Support/ZebraWork/bridge/bedrock-token    # mtime = last refresh; mode -rw-------
+grep -o '"expires_at": "[^"]*"\|"Expiration": "[^"]*"' ~/Library/Application\ Support/ZebraWork/bridge/bedrock-token
+tail /tmp/zebra-bedrock-token.log
+```
+
+In key mode `expires_at` is the earlier of 12 hours after the last run and the SSO credentials'
+expiry; in session mode `Expiration` is the exported session's. A file mtime older than about an
+hour while you are logged in means the job is not running (check `launchctl list | grep zebra`).
+
+### Switching mode
+
+Default `--mode key`: a Bedrock **API key**, signed by your SSO credentials but only good for
+Bedrock. If organisation policy disables Bedrock API keys (the key is rejected, or minting fails
+with an access error), use `--mode session`: change `key` to `session` in the installed plist's
+`ProgramArguments`, then `launchctl bootout` and `bootstrap` it again. `--region` is ignored in
+session mode. Zebra picks the change up on the next write; no restart.
+
+**Session mode is weaker isolation.** The file then holds a full-scope short-term session
+(`AccessKeyId`, `SecretAccessKey`, `SessionToken`): anything that can read the file, i.e. the
+sandbox, can call any AWS API your role permits until it expires, not only Bedrock. Prefer key
+mode; with session mode keep the role narrow and rely on the egress allowlist (it only lets the
+sandbox reach the hosts you list).
+
+### Tests
+
+`uv run pytest tests/bedrock_token` (Linux CI, unit job): commands injected; the file the script
+writes is parsed by the real `zebra_tasks.llm.bedrock` reader. The live checks (sandbox has no
+`~/.aws`, the `aws sso logout` message) need the Mac and are done in WZ5 (#339).
