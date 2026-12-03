@@ -357,6 +357,55 @@ def test_restore_replaces_database_library_and_keys(sandbox, tmp_path):
     assert len(runs("web")) == 2 and len(runs("daemon")) == 2  # up again after restoring
 
 
+def test_restart_daemon_recreates_only_the_daemon(sandbox):
+    """WZ5 pairing: after Join, only the daemon restarts so sync starts with the cert."""
+    run, _, runs, _, _ = sandbox
+    run("up")
+
+    run("restart", "daemon")
+
+    assert len(runs("daemon")) == 2
+    assert len(runs("web")) == 1 and len(runs("migrate")) == 1
+    (_, daemon) = runs("daemon")
+    assert _values(daemon, "--entrypoint") == ["/app/docker/with-extra-ca.sh"]
+
+
+def test_restart_daemon_needs_a_running_stack(sandbox):
+    run, _, runs, _, _ = sandbox
+
+    result = run("restart", "daemon", check=False)
+
+    assert result.returncode != 0 and "zebra-work.sh up" in result.stderr
+    assert runs("daemon") == []
+
+
+def test_backup_includes_the_commons_device_key_volume(sandbox, tmp_path):
+    run, calls, _, _, _ = sandbox
+    run("up")
+
+    run("backup", str(tmp_path / "b"))
+
+    tars = [c for c in calls() if c[0] == "run" and "tar" in c]
+    assert [f"{PREFIX}-commons-keys:/data:ro"] in [_values(c, "-v") for c in tars]
+
+
+def test_example_env_carries_the_work_profile():
+    """The same block as specs/commons-sync-relay-runbook.md § 6 (WZ5)."""
+    text = (REPO / "deploy" / "mac-container" / "work.env.example").read_text()
+
+    for key in (
+        "ZEBRA_COMMONS_ENABLED=1",
+        "ZEBRA_COMMONS_OWNER_USERNAME=",
+        "ZEBRA_SYNC_RELAY=",
+        "ZEBRA_SYNC_RECEIPT_PUBKEY=",
+        "ZEBRA_SYNC_DIRECTION=",
+        "ZEBRA_SYNC_CONFIDENTIAL_PATTERNS=",
+    ):
+        assert key in text
+    assert "ZEBRA_COMMONS_RELAYS stays UNSET" in text
+    assert "\nZEBRA_COMMONS_RELAYS=" not in text
+
+
 def test_restore_needs_a_complete_backup(sandbox, tmp_path):
     run, _, _, _, _ = sandbox
     (tmp_path / "partial").mkdir()

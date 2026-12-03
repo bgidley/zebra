@@ -165,7 +165,7 @@ Commons has no owner (nothing falls back to the first user). Create the user fir
    sphere `work`, tick "managed by someone else" (observed), **Certify device**. Copy the
    `zcert1…` certificate code.
 3. On the Mac `/commons/` → paste the `zcert1…` code → **Join**.
-4. Restart the daemon container (`zebra-work.sh` restart of `zebra-daemon`) so the sync service
+4. Restart the daemon (`zebra-work.sh restart daemon`; web keeps running) so the sync service
    starts with the cert. Check `Skill sync on` (relay, direction, `receipts verified`) and
    `learnt certs` in its log; both `/commons/` pages now list the other device.
 

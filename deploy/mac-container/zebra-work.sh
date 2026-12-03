@@ -3,6 +3,7 @@
 #
 #   zebra-work.sh up                      create what is missing, (re)start everything, health-check
 #   zebra-work.sh down                    stop the containers (volumes and images stay)
+#   zebra-work.sh restart [daemon]        recreate web + daemon (as up); `daemon`: only it
 #   zebra-work.sh upgrade [--image REF]   build (or take REF), migrate, restart; roll back to
 #                                         :previous on a failed health check
 #   zebra-work.sh status                  containers, images, volumes, health
@@ -401,6 +402,19 @@ cmd_up() {
   log "Zebra is up: http://localhost:$PORT/"
 }
 
+cmd_restart() {
+  if [ "${1:-}" != daemon ]; then
+    cmd_up
+    return
+  fi
+  # Only the daemon, e.g. after pairing (WZ5): web stays up, same env and addresses.
+  runtime_ready
+  [ -s "$RUN_DIR/app.env" ] || die "no $RUN_DIR/app.env: run 'zebra-work.sh up' first"
+  is_running "$C_WEB" || die "$C_WEB is not running: run 'zebra-work.sh up'"
+  start_daemon
+  log "Daemon restarted"
+}
+
 cmd_down() {
   log "Stopping"
   stop_app
@@ -549,12 +563,13 @@ main() {
   case "$cmd" in
     up) cmd_up ;;
     down) runtime_ready; cmd_down ;;
+    restart) cmd_restart "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
     status) runtime_ready; cmd_status ;;
     backup) cmd_backup "$@" ;;
     restore) cmd_restore "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
-    *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 2 ;;
+    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 2 ;;
   esac
 }
 

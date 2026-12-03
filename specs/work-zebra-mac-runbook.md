@@ -12,6 +12,7 @@ the reasoning are in `specs/work-zebra-mac-design.md` § WZ2. Every command is i
 ```
 zebra-work.sh up                     create what is missing, (re)start, health-check
 zebra-work.sh down                   stop everything (data stays in the volumes)
+zebra-work.sh restart [daemon]       recreate web and daemon (as up); `daemon`: only the daemon
 zebra-work.sh upgrade [--image REF]  pre-upgrade backup, migrate, restart; rolls back on failure
 zebra-work.sh status                 containers, images, volumes, health
 zebra-work.sh backup [DIR]           database dump + library + Commons keys
@@ -67,6 +68,7 @@ share), `podman machine start`, then `ZEBRA_WORK_RUNTIME=podman zebra-work.sh up
 
 ### Day to day
 
+- After pairing with the home Zebra (WZ5, `specs/commons-sync-relay-runbook.md` § 6): `zebra-work.sh restart daemon`, then `zebra-work.sh backup` (its `commons-keys.tar.gz` holds the device key).
 - `zebra-work.sh status`: what runs, which image is `:current` / `:previous`, health.
 - Logs: `container logs zebra-web`, `container logs zebra-daemon`, `container logs zebra-egress`
   (console only; nothing is written inside the containers).
