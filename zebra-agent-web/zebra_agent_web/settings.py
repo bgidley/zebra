@@ -239,6 +239,8 @@ ZEBRA_AGENT_SETTINGS = {
     # keys (Zebra key, device key) are kept: a FileCredentialStore directory, 0600 files.
     "COMMONS_ENABLED": os.environ.get("ZEBRA_COMMONS_ENABLED", "0").lower()
     in ("1", "true", "yes", "on"),
+    # Deterministic Commons owner (#339): this user owns the Commons, not whoever is first.
+    "COMMONS_OWNER_USERNAME": os.environ.get("ZEBRA_COMMONS_OWNER_USERNAME", ""),
     "COMMONS_KEY_DIR": os.environ.get("ZEBRA_COMMONS_KEY_DIR", "~/.zebra-agent/commons-keys"),
     # Skill sync over the private relay (#246, off by default): unset means no device sync.
     # The relay operator's public key orders revocations by its signed receipts.

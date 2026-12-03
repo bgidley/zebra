@@ -12,7 +12,7 @@ order are on the tracking issue #334. This file holds the technical detail, one 
 | WZ2 sandbox on Apple container | #336 | Roles, `zebra-work.sh` and a Linux/podman rehearsal done; macOS spike and Mac `up` are owner checks; embeddings wait for #306 |
 | WZ3 egress allowlist proxy | #337 | Implemented; squid-tested in CI (`egress-squid`) |
 | WZ4 sync relay through CONNECT | #338 | Implemented; squid-tested locally (gated), live check in WZ5 |
-| WZ5 pair the work Mac, live E2E | #339 | Pending |
+| WZ5 pair the work Mac, live E2E | #339 | Owner setting, cross-provider tests, runbook done; live E2E open |
 | WZ6 host-side Bedrock token bridge | #340 | Implemented, unit-tested; live check in WZ5 |
 
 ## WZ1: Bedrock LLM provider (#335)
@@ -258,3 +258,28 @@ folder mounted `:ro` (to be wired by WZ2; runbook has the exact flags).
   session in the sandbox's reach (weaker isolation; stated in the runbook).
 - The launchd `PATH` is minimal; `uv` is given as an absolute path and `aws` found via the plist PATH.
 - Live checks (no `~/.aws` in the container, `aws sso logout` message): WZ5.
+
+## WZ5: Pair the work Mac as a work / observed device (#339)
+
+**Goal and scope.** The Mac Zebra is a certified `work` / observed device of the home Zebra and
+only workflows sync (`SKILL` events). Delivered here: a deterministic Commons owner, cross-provider
+model handling for synced workflows, and the runbook. Not delivered: the live pairing and E2E, which
+need the owner's Mac and stay open on #339.
+
+**Interfaces.** `ZEBRA_COMMONS_OWNER_USERNAME` (`COMMONS_OWNER_USERNAME`): when set, that user is the
+Commons owner (`commons_identity.get_owner_id()`, persisted to `SystemStateModel`; and the library's
+`resolve_commons_owner()`). If the user does not exist the error is logged and there is no owner;
+it never falls back to the first user. Unset = first user, as before (prod unchanged).
+
+**Cross-provider.** A synced workflow's `model` property goes `model_for` -> `normalize_model` ->
+provider. OpenRouter slug on Bedrock -> its tier (legacy-name match, else medium; warning). Bedrock
+ID or ARN on OpenRouter -> its tier. Fix: a Bedrock ARN contains `/` and was passed to OpenRouter as
+a slug; it now reads as a tier. Tests: `zebra-tasks/tests/test_llm_client.py` (both directions, through
+`model_for`, `get_llm` and the `llm_call` action with a stub factory).
+
+**Configuration.** Work profile block (Commons on, owner, relay, receipt key, direction, confidential
+patterns, `ZEBRA_COMMONS_RELAYS` unset): `specs/commons-sync-relay-runbook.md` section 6, "The work
+Mac". WZ2's `work.env.example` should carry it.
+
+**Open.** Live E2E checklist (both directions with one hash, genealogy, confidential block, revoke,
+relay holds only `SKILL` / `DEVICE_CERT` / `DEVICE_REVOKE` / `RECEIPT`) is the owner's, on #339.
