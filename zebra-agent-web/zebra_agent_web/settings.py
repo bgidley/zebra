@@ -5,6 +5,7 @@ agent workflows and not standalone workflow management.
 """
 
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -117,9 +118,12 @@ CHANNEL_LAYERS = {
 #
 # The backend is chosen by ZEBRA_DB_ENGINE (oracle / postgresql / sqlite). Unset, it is
 # Oracle when ORACLE_DSN is set, else SQLite (#305). See zebra_agent_web.db_config.
-from zebra_agent_web.db_config import database_config  # noqa: E402
+from zebra_agent_web.db_config import database_config, is_ddl_command  # noqa: E402
 
-DATABASES = {"default": database_config(os.environ, BASE_DIR / "db.sqlite3")}
+# `migrate` connects as ZEBRA_PG_MIGRATE_USER when set (least privilege, #336).
+DATABASES = {
+    "default": database_config(os.environ, BASE_DIR / "db.sqlite3", ddl=is_ddl_command(sys.argv))
+}
 
 # Internationalization
 LANGUAGE_CODE = "en-us"
@@ -279,9 +283,11 @@ ZEBRA_AGENT_SETTINGS = {
     "ONBOARDING_STACK_ZIP_SHA256": os.environ.get("ZEBRA_ONBOARDING_STACK_ZIP_SHA256", ""),
 }
 
-# Logging
+# Logging. ZEBRA_LOG_FILES=0 logs to the console only (the read-only work sandbox, #336).
 LOG_DIR = BASE_DIR / "tmp"
-LOG_DIR.mkdir(exist_ok=True)
+LOG_TO_FILES = os.environ.get("ZEBRA_LOG_FILES", "1") != "0"
+if LOG_TO_FILES:
+    LOG_DIR.mkdir(exist_ok=True)
 
 LOGGING = {
     "version": 1,
@@ -351,3 +357,8 @@ LOGGING = {
         },
     },
 }
+
+if not LOG_TO_FILES:
+    LOGGING["handlers"] = {"console": LOGGING["handlers"]["console"]}
+    for _logger in [LOGGING["root"], *LOGGING["loggers"].values()]:
+        _logger["handlers"] = ["console"]

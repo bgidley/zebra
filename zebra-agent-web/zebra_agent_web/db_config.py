@@ -8,9 +8,14 @@ silently falling back to SQLite (a running Zebra must not land on SQLite).
 PostgreSQL reads the standard libpq variables: ``PGHOST``, ``PGPORT``,
 ``PGDATABASE``, ``PGUSER``, ``PGPASSWORD`` (``PGSSLMODE`` and friends are read
 by libpq itself).
+
+Least privilege (#336): ``PGUSER`` may be a DML-only role. Commands that change the
+schema (``migrate``) then connect as ``ZEBRA_PG_MIGRATE_USER`` /
+``ZEBRA_PG_MIGRATE_PASSWORD``, the schema owner, when those are set. Only the one-shot
+migrate container is given them; web and daemon never see the owner's password.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,8 +51,26 @@ def db_engine(env: Mapping[str, str]) -> str:
         ) from None
 
 
-def database_config(env: Mapping[str, str], sqlite_path: Path | str) -> dict[str, Any]:
-    """Build Django's ``DATABASES["default"]`` from the environment."""
+# Management commands that run DDL and so connect as the migrate (owner) role (#336).
+DDL_COMMANDS = frozenset({"migrate"})
+
+
+def is_ddl_command(argv: Sequence[str]) -> bool:
+    """True when ``argv`` is a ``manage.py`` / ``django-admin`` command that changes the schema."""
+    return len(argv) > 1 and argv[1] in DDL_COMMANDS
+
+
+def database_config(
+    env: Mapping[str, str], sqlite_path: Path | str, *, ddl: bool = False
+) -> dict[str, Any]:
+    """Build Django's ``DATABASES["default"]`` from the environment.
+
+    Args:
+        env: Environment variables.
+        sqlite_path: SQLite file used when no server database is chosen.
+        ddl: The process will change the schema; on PostgreSQL it then connects as
+            ``ZEBRA_PG_MIGRATE_USER`` / ``ZEBRA_PG_MIGRATE_PASSWORD`` when the user is set.
+    """
     engine = db_engine(env)
     if engine == ORACLE:
         return {
@@ -57,11 +80,15 @@ def database_config(env: Mapping[str, str], sqlite_path: Path | str) -> dict[str
             "PASSWORD": env.get("ORACLE_PASSWORD", ""),
         }
     if engine == POSTGRESQL:
+        user, password = env.get("PGUSER", "zebra"), env.get("PGPASSWORD", "")
+        if ddl and env.get("ZEBRA_PG_MIGRATE_USER"):
+            user = env["ZEBRA_PG_MIGRATE_USER"]
+            password = env.get("ZEBRA_PG_MIGRATE_PASSWORD", "")
         return {
             "ENGINE": "zebra_agent_web.db_backends.postgresql",
             "NAME": env.get("PGDATABASE", "zebra"),
-            "USER": env.get("PGUSER", "zebra"),
-            "PASSWORD": env.get("PGPASSWORD", ""),
+            "USER": user,
+            "PASSWORD": password,
             "HOST": env.get("PGHOST", "localhost"),
             "PORT": env.get("PGPORT", "5432"),
         }

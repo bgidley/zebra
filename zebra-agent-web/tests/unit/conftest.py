@@ -18,6 +18,32 @@ os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
 django.setup()
 
 
+if os.environ.get("ZEBRA_TEST_DB_EXISTING") == "1":
+    # Least privilege (#336): run against the already-migrated PGDATABASE as a DML-only role,
+    # which cannot create a test database or tables. CI migrates as the owner role first.
+    # Use a throwaway database: tests write to it (each test is still rolled back or flushed).
+
+    @pytest.fixture(scope="session")
+    def django_db_setup():
+        """Use the existing database instead of creating ``test_<name>``.
+
+        ``transaction=True`` tests end with ``flush``, which TRUNCATEs; the app role may not.
+        Flush with DELETE instead: Django's foreign keys are deferred, so order does not
+        matter inside flush's transaction. Sequences are not reset (needs UPDATE on them).
+        """
+        from django.db import connection
+
+        ops_class = type(connection.ops)
+        original = ops_class.sql_flush
+
+        def sql_flush(self, style, tables, *, reset_sequences=False, allow_cascade=False):
+            return [f"DELETE FROM {self.quote_name(table)};" for table in tables]
+
+        ops_class.sql_flush = sql_flush
+        yield
+        ops_class.sql_flush = original
+
+
 @pytest.fixture
 def test_user(db):
     """Create a test user for authentication."""

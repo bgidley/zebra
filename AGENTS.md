@@ -779,6 +779,9 @@ See `zebra-agent/AGENTS.md` and `zebra-agent-web/AGENTS.md` for cost tracking fl
 | `GOAL_TIMEOUT_SECONDS` | `ZEBRA_GOAL_TIMEOUT_SECONDS` | 900 | Max seconds a goal's auto tasks may run before it is failed (#142) |
 | `DAEMON_AUTO_START` | `ZEBRA_DAEMON_AUTO_START` | true | Auto-start daemon in ASGI server |
 | `DATABASES` | `ZEBRA_DB_ENGINE` | Oracle if `ORACLE_DSN`, else SQLite | `oracle` / `postgresql` / `sqlite`; unknown fails start-up. Postgres reads `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD` (#305) |
+| — | `ZEBRA_PG_MIGRATE_USER` / `_PASSWORD` | — | Postgres owner role used only by `manage.py migrate`; everything else connects as `PGUSER` (the DML-only `zebra_app` in the work sandbox). Roles: `deploy/mac-container/pg/roles.sql` (#336) |
+| — | `ZEBRA_SKIP_SETUP` / `ZEBRA_LOG_FILES` | 0 / 1 | `ZEBRA_SKIP_SETUP=1`: the image entrypoint skips migrate, embeddings and collectstatic (a one-shot container migrated); `ZEBRA_LOG_FILES=0`: console-only logging (read-only root) (#336) |
+| — | `ZEBRA_WORK_*` | — | `deploy/mac-container/zebra-work.sh` (work Zebra sandbox): `ZEBRA_WORK_RUNTIME` (`container` / `podman`), `_PREFIX`, `_PORT` (8100), `_HOME`, `_HEALTH_TIMEOUT`, `_EGRESS_DNS`, `_EMBED_CMD`; see `specs/work-zebra-mac-runbook.md` (#336) |
 | — | `ZEBRA_LLM_PROVIDER` | openrouter | LLM provider: `openrouter` / `bedrock`; unknown → openrouter with an error log (#335) |
 | — | `ZEBRA_BEDROCK_MODEL_LOW` / `_MEDIUM` / `_HIGH` / `_MAX` | `global.anthropic.claude-haiku-5-5` / `…sonnet-5-5` / `…opus-5-5` / `…opus-5-5` | Bedrock model or inference profile per tier; region from `AWS_REGION` (default `us-east-1`) (#335) |
 | — | `ZEBRA_BEDROCK_PRICES` | built-in table | JSON `{"<model id or part>": {"input": usd_per_1M, "output": usd_per_1M}}` over the Bedrock price table; unknown models are charged the highest known rate (#335) |

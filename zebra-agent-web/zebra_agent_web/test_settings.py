@@ -18,6 +18,11 @@ if _test_engine and db_engine({"ZEBRA_DB_ENGINE": _test_engine}) not in (POSTGRE
     raise ImproperlyConfigured(
         f"ZEBRA_TEST_DB_ENGINE={_test_engine!r}: unit tests run on postgresql or sqlite"
     )
+if os.environ.get("ZEBRA_TEST_DB_EXISTING") == "1" and (
+    not _test_engine or db_engine({"ZEBRA_DB_ENGINE": _test_engine}) != POSTGRESQL
+):
+    # Least-privilege mode (#336): tests reuse an already-migrated PostgreSQL database.
+    raise ImproperlyConfigured("ZEBRA_TEST_DB_EXISTING=1 needs ZEBRA_TEST_DB_ENGINE=postgresql")
 if _test_engine and db_engine({"ZEBRA_DB_ENGINE": _test_engine}) == POSTGRESQL:
     DATABASES = {"default": database_config({**os.environ, "ZEBRA_DB_ENGINE": POSTGRESQL}, "")}
 else:

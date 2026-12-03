@@ -38,28 +38,36 @@ unit:
   script:
     - uv run pytest -m "not e2e and not smoke" --ignore=zebra-agent-web/tests/e2e_live --ignore=zebra-agent-web/tests/smoke --ds=zebra_agent_web.test_settings
 
-# PostgreSQL parity (#305): migrate from empty + the web unit suite on a throwaway
-# pgvector/pg16 container per job (pinned digest, 512 MB, loopback, random port and
-# password), removed in after_script. Rootless Podman here has no cpu cgroup, so no
-# --cpus cap. lock_timeout turns a cross-connection lock wait into a failure, not a hang.
+# PostgreSQL parity (#305) and least privilege (#336): a throwaway pgvector/pg17 container per
+# job (pinned digest, the work Zebra's image; 512 MB, loopback, random port and passwords),
+# removed in after_script. deploy/mac-container/pg/roles.sql creates zebra_owner (owns the
+# schema) and zebra_app (DML only); migrate runs as the owner (ZEBRA_PG_MIGRATE_*), then the web
+# unit suite runs as zebra_app in that database (ZEBRA_TEST_DB_EXISTING=1: no test database is
+# created) and test_pg_least_privilege.py asserts its DDL is refused. Rootless Podman here has
+# no cpu cgroup, so no --cpus cap. lock_timeout turns a lock wait into a failure, not a hang.
 unit-postgres:
   stage: test
   variables:
-    PG_IMAGE: docker.io/pgvector/pgvector:pg16@sha256:d153dea9f9bb6ee63ec539d2febf8264848ba962808484054ea77bb32e5a3853
+    PG_IMAGE: docker.io/pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
     ZEBRA_TEST_DB_ENGINE: postgresql
+    ZEBRA_TEST_DB_EXISTING: "1"
     PGHOST: 127.0.0.1
-    PGUSER: zebra
+    PGUSER: zebra_app
     PGDATABASE: zebra
+    ZEBRA_PG_MIGRATE_USER: zebra_owner
     PGOPTIONS: "-c lock_timeout=15s -c statement_timeout=120s"
   script:
     - export PG_CONTAINER="ci-pg-${CI_JOB_ID}"
-    - export PGPASSWORD="pg$(openssl rand -hex 16)"
-    - podman run -d --name "$PG_CONTAINER" --memory=512m -p 127.0.0.1::5432 -e POSTGRES_USER="$PGUSER" -e POSTGRES_DB="$PGDATABASE" -e POSTGRES_PASSWORD="$PGPASSWORD" "$PG_IMAGE"
+    - export PGPASSWORD="app$(openssl rand -hex 16)"
+    - export ZEBRA_PG_MIGRATE_PASSWORD="own$(openssl rand -hex 16)"
+    - podman run -d --name "$PG_CONTAINER" --memory=512m -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="su$(openssl rand -hex 16)" "$PG_IMAGE"
     - export PGPORT="$(podman port "$PG_CONTAINER" 5432/tcp | head -1 | sed 's/.*://')"
     # TCP readiness: the image's init server listens on the socket only.
-    - for i in $(seq 60); do podman exec "$PG_CONTAINER" pg_isready -q -h 127.0.0.1 -U "$PGUSER" && break; sleep 1; done
-    - podman exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U "$PGUSER"
+    - for i in $(seq 60); do podman exec "$PG_CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
+    - podman exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U postgres
+    - '{ printf "\\set owner_pw %s\n\\set app_pw %s\n" "$ZEBRA_PG_MIGRATE_PASSWORD" "$PGPASSWORD"; cat deploy/mac-container/pg/roles.sql; } | podman exec -i "$PG_CONTAINER" psql -q -v ON_ERROR_STOP=1 -U postgres -d postgres -f -'
     - ZEBRA_DB_ENGINE=postgresql uv run python zebra-agent-web/manage.py migrate --noinput
+    - uv run pytest zebra-agent-web/tests/unit/test_pg_least_privilege.py --ds=zebra_agent_web.test_settings -v
     - uv run pytest zebra-agent-web/tests/unit --ds=zebra_agent_web.test_settings
   after_script:
     - podman rm -f "ci-pg-${CI_JOB_ID}" || true
