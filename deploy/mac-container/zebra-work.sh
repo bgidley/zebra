@@ -232,8 +232,9 @@ write_env_files() {
 
 build_app() {  # build_app TAG
   [ -f "$SRC/Dockerfile" ] || die "no Dockerfile in $SRC (set ZEBRA_WORK_SRC)"
-  if [ ! -f "$SRC/version.json" ]; then
-    # The image COPYs version.json (CI writes it). A checkout without one gets a minimal file.
+  if [ ! -f "$SRC/version.json" ] || grep -q '"source": "zebra-work.sh"' "$SRC/version.json"; then
+    # The image COPYs version.json (CI writes it). A checkout without one gets a minimal file,
+    # refreshed on every build so the footer shows the commit that was built.
     printf '{"short_hash": "%s", "source": "zebra-work.sh"}\n' \
       "$(cd "$SRC" && git rev-parse --short HEAD 2>/dev/null || echo unknown)" > "$SRC/version.json"
   fi
