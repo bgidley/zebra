@@ -133,7 +133,7 @@ Django model or migration changes. Runtime DDL audit: on Postgres only `migrate`
   `collectstatic` (static files as built). Settings: `ZEBRA_LOG_FILES=0` logs to the console only.
 - Tests: `ZEBRA_TEST_DB_ENGINE=postgresql ZEBRA_TEST_DB_EXISTING=1` runs the unit suite in the
   migrated `PGDATABASE` as `PGUSER` (no test database; `transaction=True` flush uses `DELETE`).
-- `zebra-work.sh up|down|upgrade [--image REF]|status|backup [DIR]|restore DIR|uninstall [--purge]`;
+- `zebra-work.sh up|down|restart [daemon]|upgrade [--image REF]|status|backup [DIR]|restore DIR|uninstall [--purge]`;
   `com.zebra.work.plist` (`up` at login); `work.env.example`.
 
 ### Control flow
