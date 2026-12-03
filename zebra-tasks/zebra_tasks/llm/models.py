@@ -78,11 +78,15 @@ def normalize_model(name: str | None) -> str:
             tier = _legacy_tier(model) or DEFAULT_TIER
             logger.warning("OpenRouter model %r on Bedrock; using the %s tier", name, tier)
             return tier
-    elif "/" in model:
+    elif "/" in model and not _BEDROCK_ARN.match(model):
         return model
     tier = _legacy_tier(model)
     if tier:
         return tier
+    if _BEDROCK_ARN.match(model):
+        # An ARN (it has a "/") synced from a Bedrock Zebra is not an OpenRouter slug.
+        logger.warning("Bedrock ARN %r on OpenRouter; using the %s tier", name, DEFAULT_TIER)
+        return DEFAULT_TIER
     logger.warning("Unknown model %r; using the %s tier", name, DEFAULT_TIER)
     return DEFAULT_TIER
 

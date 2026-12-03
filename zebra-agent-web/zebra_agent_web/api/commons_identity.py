@@ -78,9 +78,30 @@ async def _state() -> SystemStateModel:
     return await _load_state()
 
 
+def configured_owner_username() -> str:
+    """``ZEBRA_COMMONS_OWNER_USERNAME`` (``COMMONS_OWNER_USERNAME``), stripped; "" when unset."""
+    configured = settings.ZEBRA_AGENT_SETTINGS.get("COMMONS_OWNER_USERNAME", "")
+    return (configured or "").strip()
+
+
 @sync_to_async(thread_sensitive=False)
 def _owner_id() -> int | None:
     state, _ = SystemStateModel.objects.get_or_create(pk=1)
+    username = configured_owner_username()
+    if username:
+        # An explicit owner never falls back to the first user (#339).
+        user = get_user_model().objects.filter(username=username).first()
+        if user is None:
+            logger.error(
+                "ZEBRA_COMMONS_OWNER_USERNAME=%r names no user; the Commons has no owner "
+                "until that user exists",
+                username,
+            )
+            return None
+        if state.commons_owner_user_id != user.id:
+            state.commons_owner_user_id = user.id
+            state.save(update_fields=["commons_owner_user_id"])
+        return user.id
     if state.commons_owner_user_id is not None:
         return state.commons_owner_user_id
     first = get_user_model().objects.order_by("id").first()
@@ -92,7 +113,7 @@ def _owner_id() -> int | None:
 
 
 async def get_owner_id() -> int | None:
-    """The Commons owner's user id, defaulting to (and persisting) the first user."""
+    """The Commons owner's user id: the configured user, else (persisted) the first user."""
     return await _owner_id()
 
 

@@ -54,6 +54,7 @@ def _context(extras=None, **props):
     return SimpleNamespace(
         process=SimpleNamespace(id="proc-1", properties=store),
         extras=extras or {},
+        resolve_template=lambda value: value,
         get_process_property=lambda k, d=None: store.get(k, d),
         set_process_property=store.__setitem__,
     )
@@ -232,3 +233,74 @@ async def test_llm_guard_extra_can_refuse(counting):
 
 async def test_check_cost_cap_without_context_process_allows():
     await check_cost_cap(SimpleNamespace(extras={}))
+
+
+# --- Cross-provider workflows (#339): a synced workflow's `model` property ---
+
+
+@pytest.mark.parametrize(
+    ("pinned", "tier"),
+    [
+        ("moonshotai/kimi-k3", "low"),
+        ("anthropic/claude-sonnet-4.5", "medium"),
+        ("anthropic/claude-opus-5", "high"),
+        ("openai/gpt-5", "medium"),
+    ],
+)
+def test_openrouter_slug_from_home_runs_on_bedrock_at_its_tier(monkeypatch, fake, pinned, tier):
+    monkeypatch.setenv("ZEBRA_LLM_PROVIDER", "bedrock")
+    task = SimpleNamespace(properties={"model": pinned})
+    assert model_for(task, _context()) == tier
+    assert get_llm(model_for(task, _context())).model == tier
+
+
+@pytest.mark.parametrize(
+    ("pinned", "tier"),
+    [
+        ("global.anthropic.claude-opus-5-5", "high"),
+        ("us.anthropic.claude-haiku-5-5", "low"),
+        ("anthropic.claude-sonnet-5-5-v1:0", "medium"),
+        ("amazon.nova-pro-v1:0", "medium"),
+        ("arn:aws:bedrock:us-east-1:1:inference-profile/global.anthropic.claude-opus-5-5", "high"),
+        ("arn:aws:bedrock:us-east-1:1:inference-profile/amazon.nova-pro-v1:0", "medium"),
+    ],
+)
+def test_bedrock_id_from_work_maps_back_to_a_tier_on_openrouter(monkeypatch, fake, pinned, tier):
+    monkeypatch.setenv("ZEBRA_LLM_PROVIDER", "openrouter")
+    task = SimpleNamespace(properties={"model": pinned})
+    assert model_for(task, _context()) == tier
+    assert get_llm(model_for(task, _context())).model == tier
+
+
+def test_exact_ids_survive_on_their_own_provider(monkeypatch):
+    monkeypatch.setenv("ZEBRA_LLM_PROVIDER", "openrouter")
+    task = SimpleNamespace(properties={"model": "moonshotai/kimi-k3"})
+    assert model_for(task, _context()) == "moonshotai/kimi-k3"
+    monkeypatch.setenv("ZEBRA_LLM_PROVIDER", "bedrock")
+    task = SimpleNamespace(properties={"model": "global.anthropic.claude-opus-5-5"})
+    assert model_for(task, _context()) == "global.anthropic.claude-opus-5-5"
+
+
+def test_process_pinned_model_is_translated_too(monkeypatch):
+    monkeypatch.setenv("ZEBRA_LLM_PROVIDER", "bedrock")
+    task = SimpleNamespace(properties={})
+    assert model_for(task, _context(__llm_model__="anthropic/claude-opus-5")) == "high"
+
+
+@pytest.mark.parametrize(
+    ("provider", "pinned", "expected"),
+    [
+        ("bedrock", "anthropic/claude-sonnet-4.5", "medium"),
+        ("openrouter", "global.anthropic.claude-opus-5-5", "high"),
+    ],
+)
+async def test_llm_call_with_a_synced_pin_builds_the_provider_at_its_tier(
+    monkeypatch, fake, provider, pinned, expected
+):
+    from zebra_tasks.llm.action import LLMCallAction
+
+    monkeypatch.setenv("ZEBRA_LLM_PROVIDER", provider)
+    task = SimpleNamespace(id="t1", properties={"model": pinned, "prompt": "hi"})
+    result = await LLMCallAction().run(task, _context())
+    assert result.success
+    assert [llm.model for llm in fake] == [expected]
