@@ -134,6 +134,68 @@ On the work deployment (a dev instance, or another host; never the prod port):
 4. Restart work. Within a daemon tick both devices publish their certs and learn each other's
    from the relay (`podman logs zebra-daemon | grep "learnt certs"`).
 
+### The work Mac (WZ5, #339)
+
+The sandboxed work Zebra (#334) is a `work` / observed device of the home Zebra. Only workflows
+(`SKILL` events) cross; no memory, runs, goals or knowledge. The home Zebra holds the Zebra key;
+the Mac holds only its own device key.
+
+**Work profile** (goes in the Mac's `work.env`; WZ2's `deploy/mac-container/work.env.example`
+should carry the same block):
+
+```bash
+ZEBRA_COMMONS_ENABLED=1
+ZEBRA_COMMONS_OWNER_USERNAME=<the Mac Zebra's login user>   # owner by name, not first sign-in
+ZEBRA_SYNC_RELAY=wss://<host>/relay/sync
+ZEBRA_SYNC_RECEIPT_PUBKEY=<operator pubkey hex>
+ZEBRA_SYNC_DIRECTION=both            # `receive` if employer policy forbids sending out
+ZEBRA_SYNC_CONFIDENTIAL_PATTERNS=<employer codenames and domains, one per line or ;;-separated>
+# ZEBRA_COMMONS_RELAYS stays UNSET: no public Commons offers from work
+```
+
+With `ZEBRA_COMMONS_OWNER_USERNAME` set, that user owns the Commons whoever signs in first; if no
+such user exists the daemon and web log `ZEBRA_COMMONS_OWNER_USERNAME=... names no user` and the
+Commons has no owner (nothing falls back to the first user). Create the user first.
+
+**Pair** (once the relay path in "Behind an HTTP CONNECT proxy" works):
+
+1. Start the Mac stack, sign in as the owner user, open `/commons/`. Copy the pairing code
+   (`npub1…`) and note the fingerprint.
+2. On **home** `/commons/` → "Pair a device": paste the code, check the fingerprint matches,
+   sphere `work`, tick "managed by someone else" (observed), **Certify device**. Copy the
+   `zcert1…` certificate code.
+3. On the Mac `/commons/` → paste the `zcert1…` code → **Join**.
+4. Restart the daemon container (`zebra-work.sh` restart of `zebra-daemon`) so the sync service
+   starts with the cert. Check `Skill sync on` (relay, direction, `receipts verified`) and
+   `learnt certs` in its log; both `/commons/` pages now list the other device.
+
+**Back up the device key.** The Mac's device key lives in its Commons key volume. Run
+`zebra-work.sh backup` after pairing and again after any re-pair, and keep the archive off the
+Mac's work account (it is a secret). Losing it only means re-pairing: revoke the old device on
+home, then pair a new one.
+
+**Revoke** on a lost, wiped or returned laptop, or when the job ends: on home `/commons/`
+**Revoke** the work device (irreversible). Its earlier shares stay adopted; new ones are refused
+by the relay and rejected at home. Also unset `ZEBRA_SYNC_RELAY` in `work.env` on a laptop you
+still hold, and remove the Mac's key volume.
+
+**Live E2E checklist** (owner, on the Mac; record the result on #339):
+
+- [ ] Both `/commons/` pages show the other device; the work device is `work` / observed (O1).
+- [ ] work → home: approve a share at work; it appears in home `/workflows/` with the **same
+      content hash**, genealogy shows "received from" the work device.
+- [ ] home → work: the same in the other direction (needs `ZEBRA_SYNC_DIRECTION=both`).
+- [ ] A workflow containing a confidential pattern (a codename from
+      `ZEBRA_SYNC_CONFIDENTIAL_PATTERNS`) is blocked from sending, with the reason shown.
+- [ ] A workflow pinning an OpenRouter slug (home) runs on the Mac at its tier; a Bedrock ID
+      (Mac) arrives home as a tier.
+- [ ] Revoke the work device on home: a later share from the Mac is refused ("device has no valid
+      cert").
+- [ ] Afterwards the relay holds only `SKILL` (4236), `DEVICE_CERT` (30228), `DEVICE_REVOKE` (1228) and `RECEIPT`
+      (1246) events (O4): no memory, runs or goals ever cross. Check with
+      `podman exec zebra-sync-relay strfry scan '{}' | jq -r .kind | sort | uniq -c` on the relay
+      host (kinds are `kinds.py`: `SKILL_KIND`, `DEVICE_CERT_KIND`, `DEVICE_REVOKE_KIND`).
+
 ### Behind an HTTP CONNECT proxy (work Zebra, #338)
 
 A deployment whose only way out is a proxy (the work Mac: WZ3 egress squid, #337, maybe chained
