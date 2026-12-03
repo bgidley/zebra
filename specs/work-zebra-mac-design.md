@@ -9,8 +9,8 @@ order are on the tracking issue #334. This file holds the technical detail, one 
 | Ticket | Issue | Status |
 |---|---|---|
 | WZ1 Bedrock LLM provider | #335 | Implemented, unit-tested; live check in WZ5 |
-| WZ2 sandbox on Apple container | #336 | Pending |
-| WZ3 egress allowlist proxy | #337 | Pending |
+| WZ2 sandbox on Apple container | #336 | Roles, `zebra-work.sh` and a Linux/podman rehearsal done; macOS spike and Mac `up` are owner checks; embeddings wait for #306 |
+| WZ3 egress allowlist proxy | #337 | Implemented; squid-tested in CI (`egress-squid`) |
 | WZ4 sync relay through CONNECT | #338 | Implemented; squid-tested locally (gated), live check in WZ5 |
 | WZ5 pair the work Mac, live E2E | #339 | Owner setting, cross-provider tests, runbook done; live E2E open |
 | WZ6 host-side Bedrock token bridge | #340 | Implemented, unit-tested; live check in WZ5 |
@@ -104,6 +104,88 @@ on its allowlist; `test_egress_proxy_clients.py` checks Bedrock and the owner we
 - Thinking models on Converse: their `reasoningContent` is not replayed in a multi-turn tool loop.
   If Bedrock insists on it, `Message` will need to carry the blocks (check live in WZ5).
 - Only unit-tested with botocore `Stubber`; the live call and `aws sso logout` check are in WZ5.
+
+## WZ2: Sandboxed work Zebra on Apple container (#336)
+
+### Goal and scope
+One script, `deploy/mac-container/zebra-work.sh`, brings up web, daemon, Postgres (pgvector) and
+the egress proxy as a sandbox: no host access beyond `127.0.0.1:8100` and the read-only bridge
+folder, and a database role that cannot change the schema. Apple `container` (macOS 26) by
+default; Podman with the same script (`ZEBRA_WORK_RUNTIME=podman`) as the fallback and for the
+Linux rehearsal. Not in scope: pgvector embeddings (#306, not implemented yet), the macOS spike and
+a fresh-Mac `up` (owner checks), pairing (WZ5). OpenSpec: `work-zebra-sandbox`.
+
+### Data model: least-privilege roles
+`deploy/mac-container/pg/roles.sql` (psql, idempotent, run by the superuser; passwords as `\set`
+lines on stdin) creates `zebra_owner` (owns database and `public` schema) and `zebra_app`
+(`CONNECT`; `USAGE` on the schema; `SELECT/INSERT/UPDATE/DELETE` on tables and `USAGE/SELECT` on
+sequences, existing and by `ALTER DEFAULT PRIVILEGES FOR ROLE zebra_owner`; no `CREATE`, no
+`TEMPORARY`, not in `pg_execute_server_program` / `pg_read_server_files` /
+`pg_write_server_files`). It runs `CREATE EXTENSION IF NOT EXISTS vector` as the superuser. No
+Django model or migration changes. Runtime DDL audit: on Postgres only `migrate` does DDL
+(`load_embedding_model` is Oracle-only; no cache table, no `schema_editor` outside migrations).
+
+### Interfaces
+- `db_config.database_config(env, path, ddl=False)`, `is_ddl_command(argv)` (`migrate` only):
+  with `ZEBRA_PG_MIGRATE_USER` set, `migrate` connects as it (`ZEBRA_PG_MIGRATE_PASSWORD`);
+  everything else as `PGUSER`. Settings pass `ddl=is_ddl_command(sys.argv)`.
+- `docker/entrypoint.sh`: `ZEBRA_SKIP_SETUP=1` skips migrate, `load_embedding_model` and
+  `collectstatic` (static files as built). Settings: `ZEBRA_LOG_FILES=0` logs to the console only.
+- Tests: `ZEBRA_TEST_DB_ENGINE=postgresql ZEBRA_TEST_DB_EXISTING=1` runs the unit suite in the
+  migrated `PGDATABASE` as `PGUSER` (no test database; `transaction=True` flush uses `DELETE`).
+- `zebra-work.sh up|down|upgrade [--image REF]|status|backup [DIR]|restore DIR|uninstall [--purge]`;
+  `com.zebra.work.plist` (`up` at login); `work.env.example`.
+
+### Control flow
+```
+up:  system start (container) → dirs (0700) → db.env (generated once, 0600) → images
+     ($P-app:current built from the checkout, $P-egress:current, pgvector pg17 by digest)
+     → network $P-int --internal, volumes $P-pgdata/-library/-commons-keys
+     → $P-pg (kept if running; PGDATA in a subfolder) → roles.sql
+     → $P-egress (recreated; $P-int + default; only ZEBRA_EGRESS_* env)
+     → env files (app.env, migrate.env) with pg / egress addresses
+     → stop daemon, web → port free? → $P-migrate (owner, one-shot) → $P-embed (app, one-shot)
+     → $P-web (127.0.0.1:$PORT) → health 200 → $P-daemon (with-extra-ca.sh run_daemon)
+upgrade: build/--image → :candidate; :current → :previous; prepare; backup pre-upgrade-<ts>;
+     stop daemon, web; :candidate → :current; migrate; embed; web; health → daemon
+     | fail → :previous → :current; web; health; daemon; exit 1
+```
+App containers (web, daemon, migrate, embed): `--rm`, `--read-only`, `--tmpfs /tmp`,
+`--tmpfs /app/workspace`, `--network $P-int` only, one `--env-file`, `-v bridge:/bridge:ro`, the
+library and keys volumes at `/root/.zebra/workflows` and `/root/.zebra-agent/commons-keys`.
+Addresses: Podman resolves names; Apple `container` does not resolve bare names on a custom network
+(apple/container#1809), so `PGHOST` and `HTTPS_PROXY` use the IPv4 address from `container
+inspect`. Health is polled from the host (Apple `container` has no health-check flags).
+Sleep: the containers pause with the Mac. A goal running at that moment continues on wake; one
+interrupted by a restart is resumed by the daemon's recovery (#130). Whether a long sleep counts
+against `GOAL_TIMEOUT_SECONDS` depends on the guest clock after wake (spike item).
+
+### Configuration
+Script: `ZEBRA_WORK_RUNTIME`, `ZEBRA_WORK_PREFIX` (`zebra`), `ZEBRA_WORK_PORT` (8100),
+`ZEBRA_WORK_HOME` (`~/Library/Application Support/ZebraWork`), `ZEBRA_WORK_ENV`,
+`ZEBRA_WORK_BRIDGE`, `ZEBRA_WORK_SRC`, `ZEBRA_WORK_EXT_NETWORK`, `ZEBRA_WORK_HEALTH_TIMEOUT`
+(180), `ZEBRA_WORK_EMBED_CMD` (`load_embedding_model`), `ZEBRA_WORK_EGRESS_DNS` (Podman: the
+host's resolvers, because DNS on an internal network does not forward). The script sets in
+`app.env`: `ZEBRA_DB_ENGINE=postgresql`, `PG*` as `zebra_app`, `DJANGO_DEBUG=0`,
+`DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1`, `CSRF_TRUSTED_ORIGINS` / `WEBAUTHN_ORIGIN`
+`http://localhost:$PORT`, `WEBAUTHN_RP_ID=localhost`, `ZEBRA_DAEMON_AUTO_START=0`,
+`ZEBRA_SKIP_SETUP=1`, `ZEBRA_LOG_FILES=0`, `HTTPS_PROXY` / `NO_PROXY`,
+`ZEBRA_BEDROCK_TOKEN_FILE=/bridge/bedrock-token`, `ZEBRA_EXTRA_CA_FILE=/bridge/corp-ca.pem` when
+that file exists (#341 item 3: the daemon runs through `with-extra-ca.sh`).
+
+### Embedding model (#306)
+Not baked in: #306 is not implemented, and a 127 MB model in the shared image would bloat prod,
+which embeds in Oracle. When #306 lands, the simplest option is a build arg adding a
+checksum-pinned model layer only when `zebra-work.sh` builds (download-at-start is impossible
+without egress to model hosts). `up` already runs the embed step as the app role, so #306 must
+provide a DML-only backfill command (`ZEBRA_WORK_EMBED_CMD`).
+
+### Open questions and risks
+- Apple's `--internal` is documented as "host-only": the host itself may be reachable from the
+  sandbox. The spike decides; the fallback is Podman with the machine's home share disabled.
+- Flags not verified on a Mac (from the docs only) are listed in the runbook's spike checklist.
+- Addresses are resolved at `up`; restarting `pg` or `egress` by hand needs a new `up`.
+- Migrations are forward-only; `upgrade`'s pre-upgrade backup + `restore` is the way back.
 
 ## WZ4: Sync relay through an HTTP CONNECT proxy (#338)
 

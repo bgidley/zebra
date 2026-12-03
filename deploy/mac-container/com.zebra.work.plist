@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Zebra work: bring the sandboxed work Zebra up at login (WZ2, #336). `zebra-work.sh up` is
+     idempotent: it starts what is missing and recreates web and daemon. Replace the
+     __PLACEHOLDERS__ and install as described in specs/work-zebra-mac-runbook.md. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zebra.work</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__ZEBRA_WORK_SH__</string>
+    <string>up</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/zebra-work.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/zebra-work.log</string>
+</dict>
+</plist>

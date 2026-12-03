@@ -12,7 +12,8 @@ htmlcov/
 .env.*
 !.env.example
 tmp
-.air/mcp.jsonversion.json
+.air/mcp.json
+version.json
 
 # Claude Code worktrees (other sessions work here — never commit or lint them)
 .claude/worktrees/
