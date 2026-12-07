@@ -140,7 +140,7 @@ Django model or migration changes. Runtime DDL audit: on Postgres only `migrate`
 ```
 up:  system start (container) → dirs (0700) → db.env (generated once, 0600) → images
      ($P-app:current built from the checkout, $P-egress:current, pgvector pg17 by digest)
-     → network $P-int --internal, volumes $P-pgdata/-library/-commons-keys
+     → network $P-int --internal, volume $P-pgdata, host folders data/library and data/commons-keys
      → $P-pg (kept if running; PGDATA in a subfolder) → roles.sql
      → $P-egress (recreated; $P-int + default; only ZEBRA_EGRESS_* env)
      → env files (app.env, migrate.env) with pg / egress addresses
@@ -152,7 +152,7 @@ upgrade: build/--image → :candidate; :current → :previous; prepare; backup p
 ```
 App containers (web, daemon, migrate, embed): `--rm`, `--read-only`, `--tmpfs /tmp`,
 `--tmpfs /app/workspace`, `--network $P-int` only, one `--env-file`, `-v bridge:/bridge:ro`, the
-library and keys volumes at `/root/.zebra/workflows` and `/root/.zebra-agent/commons-keys`.
+library and keys host folders (bind mounts; a named volume cannot be attached to web and daemon at once on Apple `container`) at `/root/.zebra/workflows` and `/root/.zebra-agent/commons-keys`.
 Addresses: Podman resolves names; Apple `container` does not resolve bare names on a custom network
 (apple/container#1809), so `PGHOST` and `HTTPS_PROXY` use the IPv4 address from `container
 inspect`. Health is polled from the host (Apple `container` has no health-check flags).

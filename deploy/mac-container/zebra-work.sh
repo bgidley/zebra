@@ -10,7 +10,7 @@
 #   zebra-work.sh backup [DIR]            pg_dump + library tarball + Commons keys, to DIR
 #   zebra-work.sh restore DIR             replace database, library and keys from a backup
 #   zebra-work.sh uninstall [--purge]     remove containers, network, images; --purge also
-#                                         removes the volumes (all data) and generated secrets
+#                                         removes the data (volume and folders) and generated secrets
 #
 # Runs on Apple `container` (macOS 26, default) or Podman (ZEBRA_WORK_RUNTIME=podman, the
 # fallback and the Linux rehearsal). Every command is idempotent. Topology:
@@ -29,7 +29,7 @@
 #   ZEBRA_WORK_RUNTIME     container | podman                                    [container]
 #   ZEBRA_WORK_PREFIX      name prefix of containers, network, volumes, images  [zebra]
 #   ZEBRA_WORK_PORT        host port, bound to 127.0.0.1 only                    [8100]
-#   ZEBRA_WORK_HOME        state folder: work.env, db.env, run/, bridge/         [macOS: ~/Library/
+#   ZEBRA_WORK_HOME        state folder: work.env, db.env, run/, bridge/, data/        [macOS: ~/Library/
 #                          Application Support/ZebraWork; elsewhere ~/.local/share/zebra-work]
 #   ZEBRA_WORK_ENV         the owner's settings file                             [$HOME/work.env]
 #   ZEBRA_WORK_BRIDGE      read-only bridge folder                               [$HOME/bridge]
@@ -83,8 +83,10 @@ EGRESS_IMAGE="$P-egress:current"
 # pgvector/pgvector:pg17, multi-arch index (arm64 + amd64); bump deliberately.
 PG_IMAGE="docker.io/pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd"
 VOL_PG="$P-pgdata"
-VOL_LIBRARY="$P-library"
-VOL_KEYS="$P-commons-keys"
+# Library and Commons keys are host folders (bind mounts), not named volumes: web and daemon
+# both mount them, and Apple container attaches a named volume (an ext4 image) to one VM only.
+DIR_LIBRARY="$WORK_HOME/data/library"
+DIR_KEYS="$WORK_HOME/data/commons-keys"
 C_PG="$P-pg"
 C_EGRESS="$P-egress"
 C_WEB="$P-web"
@@ -260,10 +262,9 @@ ensure_network_and_volumes() {
     log "Creating internal network $NET"
     rt network create --internal "$NET" >/dev/null
   fi
-  local v
-  for v in "$VOL_PG" "$VOL_LIBRARY" "$VOL_KEYS"; do
-    exists_volume "$v" || { log "Creating volume $v"; rt volume create "$v" >/dev/null; }
-  done
+  exists_volume "$VOL_PG" || { log "Creating volume $VOL_PG"; rt volume create "$VOL_PG" >/dev/null; }
+  (umask 077; mkdir -p "$DIR_LIBRARY" "$DIR_KEYS")
+  chmod 700 "$DIR_KEYS"
 }
 
 start_pg() {
@@ -303,11 +304,11 @@ start_egress() {
 }
 
 # Common flags of every app container: internal network only, read-only root with tmpfs,
-# generated env file, the read-only bridge and the named volumes.
+# generated env file, the read-only bridge and the library and key folders.
 app_flags() {  # app_flags ENV_FILE
   printf '%s\n' --network "$NET" --read-only --tmpfs /tmp --tmpfs /app/workspace \
     --env-file "$1" -v "$BRIDGE:/bridge:ro" \
-    -v "$VOL_LIBRARY:$LIBRARY_DIR" -v "$VOL_KEYS:$KEYS_DIR"
+    -v "$DIR_LIBRARY:$LIBRARY_DIR" -v "$DIR_KEYS:$KEYS_DIR"
 }
 
 run_oneshot() {  # run_oneshot NAME ENV_FILE manage.py-args...
@@ -466,8 +467,9 @@ cmd_status() {
   for v in current previous; do
     if exists_image "$APP_IMAGE:$v"; then echo "  image $APP_IMAGE:$v: $(image_id "$APP_IMAGE:$v")"; fi
   done
-  for v in "$VOL_PG" "$VOL_LIBRARY" "$VOL_KEYS"; do
-    if exists_volume "$v"; then echo "  volume $v: present"; else echo "  volume $v: missing"; fi
+  if exists_volume "$VOL_PG"; then echo "  volume $VOL_PG: present"; else echo "  volume $VOL_PG: missing"; fi
+  for v in "$DIR_LIBRARY" "$DIR_KEYS"; do
+    if [ -d "$v" ]; then echo "  folder $v: present"; else echo "  folder $v: missing"; fi
   done
   if curl -sf --max-time 3 "http://127.0.0.1:$PORT/api/health/" >/dev/null 2>&1; then
     echo "  health: 200"
@@ -477,9 +479,8 @@ cmd_status() {
   fi
 }
 
-tar_volume() {  # tar_volume VOLUME MOUNTPOINT OUTFILE: a gzip tarball of a named volume
-  rt run --rm --network "$NET" -v "$1:$2:ro" --entrypoint tar "$APP_IMAGE:current" \
-    -C "$2" -czf - . > "$3"
+tar_dir() {  # tar_dir DIR OUTFILE: a gzip tarball of a data folder
+  tar -C "$1" -czf "$2" .
 }
 
 cmd_backup() {
@@ -492,17 +493,18 @@ cmd_backup() {
   (
     umask 077
     rt exec "$C_PG" pg_dump -U postgres -Fc "$DB_NAME" > "$dir/zebra.pgdump"
-    tar_volume "$VOL_LIBRARY" /data "$dir/library.tar.gz"
+    tar_dir "$DIR_LIBRARY" "$dir/library.tar.gz"
     # The Commons secret keys (the Zebra and device nsec): treat this file like a password.
-    tar_volume "$VOL_KEYS" /data "$dir/commons-keys.tar.gz"
+    tar_dir "$DIR_KEYS" "$dir/commons-keys.tar.gz"
   )
   [ -s "$dir/zebra.pgdump" ] || die "empty database dump"
   ls -l "$dir"
 }
 
-untar_volume() {  # untar_volume VOLUME INFILE: replace a named volume's content with a tarball
-  rt run --rm -i --network "$NET" -v "$1:/data" --entrypoint sh "$APP_IMAGE:current" \
-    -c 'find /data -mindepth 1 -delete && tar -xzf - -C /data' < "$2"
+untar_dir() {  # untar_dir DIR INFILE: replace a data folder's content with a tarball
+  mkdir -p "$1"
+  find "$1" -mindepth 1 -delete
+  tar -xzf "$2" -C "$1"
 }
 
 cmd_restore() {
@@ -527,8 +529,8 @@ cmd_restore() {
     restore "$DB_NAME" "$DB_OWNER" < "$dir/zebra.pgdump"
   start_pg   # re-apply the app role's grants to the restored tables
   log "Restoring the library and the Commons keys"
-  untar_volume "$VOL_LIBRARY" "$dir/library.tar.gz"
-  untar_volume "$VOL_KEYS" "$dir/commons-keys.tar.gz"
+  untar_dir "$DIR_LIBRARY" "$dir/library.tar.gz"
+  untar_dir "$DIR_KEYS" "$dir/commons-keys.tar.gz"
   cmd_up
 }
 
@@ -546,13 +548,12 @@ cmd_uninstall() {
   done
   rm -rf "$RUN_DIR"
   if [ "$purge" = 1 ]; then
-    log "Purging volumes $VOL_PG $VOL_LIBRARY $VOL_KEYS and $DB_ENV"
-    for i in "$VOL_PG" "$VOL_LIBRARY" "$VOL_KEYS"; do
-      if exists_volume "$i"; then rt volume rm "$i" >/dev/null; fi
-    done
+    log "Purging volume $VOL_PG, folders $DIR_LIBRARY $DIR_KEYS and $DB_ENV"
+    if exists_volume "$VOL_PG"; then rt volume rm "$VOL_PG" >/dev/null; fi
+    rm -rf "$DIR_LIBRARY" "$DIR_KEYS"
     rm -f "$DB_ENV"
   else
-    log "Volumes kept ($VOL_PG $VOL_LIBRARY $VOL_KEYS); 'uninstall --purge' removes them"
+    log "Data kept (volume $VOL_PG, folders $DIR_LIBRARY $DIR_KEYS); 'uninstall --purge' removes it"
   fi
   log "Uninstalled. work.env, bridge/ and backups/ in $WORK_HOME are left for you to remove."
 }

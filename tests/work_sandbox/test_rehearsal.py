@@ -146,7 +146,13 @@ def test_4_only_the_bridge_is_mounted_read_only(work):
             "{{range .Mounts}}{{.Type}}|{{.Source}}|{{.Destination}}|{{.RW}}\n{{end}}",
         ).stdout.split()
         binds = [m for m in mounts if m.startswith("bind|")]
-        assert binds == [f"bind|{home}/bridge|/bridge|false"], mounts
+        assert sorted(binds) == sorted(
+            [
+                f"bind|{home}/bridge|/bridge|false",
+                f"bind|{home}/data/library|/root/.zebra/workflows|true",
+                f"bind|{home}/data/commons-keys|/root/.zebra-agent/commons-keys|true",
+            ]
+        ), mounts
         readonly = _podman(
             "inspect", f"{prefix}-{name}", "--format", "{{.HostConfig.ReadonlyRootfs}}"
         ).stdout.strip()
