@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from zebra_agent_web.api import views
 
 pytestmark = pytest.mark.e2e
 
@@ -41,6 +42,15 @@ async def test_golden_path_goal(authenticated_async_client, agent_loop):
             break
 
     assert is_complete, "Goal did not complete within timeout"
+
+    # The status turns "completed" before the goal thread ends: assess_and_record's LLM
+    # assessment and workflow-memory write still run. Wait for the thread, or teardown's
+    # flush races those writes (ORA-00054 on ZEBRA_WORKFLOW_MEMORIES).
+    for _ in range(120):
+        if not views.is_api_run_active(run_id):
+            break
+        await asyncio.sleep(0.5)
+    assert not views.is_api_run_active(run_id), "Goal thread did not finish within timeout"
 
     # 3. Check diagram endpoint
     diagram_url = f"/api/runs/{run_id}/diagram/"
