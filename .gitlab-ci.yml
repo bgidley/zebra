@@ -161,6 +161,41 @@ deploy:
     - if: $CI_COMMIT_BRANCH == "master" && $CI_PIPELINE_SOURCE == "push"
   resource_group: zebra-prod
 
+# Images the work Mac pulls (#350): the app image (what zebra-work.sh builds from the root
+# Dockerfile) and zebra-egress, in the GitLab Container Registry, tagged with the commit SHA
+# and `latest`. Master pushes only. The work Mac is arm64; this host's arch is printed, and a
+# single-arch image is pushed (no emulated cross build on the A1 host).
+.publish-image:
+  stage: deploy
+  needs: ["deploy"]
+  script:
+    - echo "building on $(uname -m); the work Mac runs linux/arm64"
+    - uv run python scripts/gen_version.py > version.json
+    - podman login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD"
+    - podman build -t "$CI_REGISTRY_IMAGE/$IMAGE_NAME:$CI_COMMIT_SHA" -f "$IMAGE_FILE" "$IMAGE_CONTEXT"
+    - podman tag "$CI_REGISTRY_IMAGE/$IMAGE_NAME:$CI_COMMIT_SHA" "$CI_REGISTRY_IMAGE/$IMAGE_NAME:latest"
+    - podman push "$CI_REGISTRY_IMAGE/$IMAGE_NAME:$CI_COMMIT_SHA"
+    - podman push "$CI_REGISTRY_IMAGE/$IMAGE_NAME:latest"
+  after_script:
+    - podman logout "$CI_REGISTRY" || true
+  rules:
+    - if: $CI_COMMIT_BRANCH == "master" && $CI_PIPELINE_SOURCE == "push"
+  resource_group: zebra-publish
+
+publish:zebra-app:
+  extends: .publish-image
+  variables:
+    IMAGE_NAME: zebra-app
+    IMAGE_FILE: Dockerfile
+    IMAGE_CONTEXT: .
+
+publish:zebra-egress:
+  extends: .publish-image
+  variables:
+    IMAGE_NAME: zebra-egress
+    IMAGE_FILE: deploy/mac-container/egress/Containerfile
+    IMAGE_CONTEXT: deploy/mac-container/egress
+
 smoke:
   stage: smoke
   script:

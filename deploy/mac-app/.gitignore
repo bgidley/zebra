@@ -1,0 +1,5 @@
+# SwiftPM and build-app.sh / build-pkg.sh output
+.build/
+build/
+.swiftpm/
+*.xcodeproj/

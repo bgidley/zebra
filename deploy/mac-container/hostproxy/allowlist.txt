@@ -1,0 +1,12 @@
+# Default allowlist of the host proxy (hostproxy.py --allow-file). Merged with
+# ZEBRA_EGRESS_ALLOW from work.env, so the egress container and this proxy cannot drift.
+# One domain per line; ".example.com" also matches subdomains. Keep it minimal: the proxy
+# only serves the sandbox.
+
+# Bedrock, eu-west-1 (the LLM provider of the work Zebra)
+bedrock-runtime.eu-west-1.amazonaws.com
+bedrock.eu-west-1.amazonaws.com
+
+# Kagi search (KAGI_API_KEY)
+kagi.com
+.kagi.com

@@ -459,5 +459,74 @@ def test_launchd_plist_runs_up():
     assert plist["RunAtLoad"] is True
 
 
+def test_status_json_before_and_after_up(sandbox):
+    run, _, _, home, _ = sandbox
+
+    before = json.loads(run("status", "--json").stdout)
+    assert before["containers"] == {
+        "pg": "stopped",
+        "egress": "stopped",
+        "web": "stopped",
+        "daemon": "stopped",
+    }
+    assert before["images"] == {"current": None, "previous": None}
+    assert before["volume_pg"] is False
+
+    run("up")
+    after = json.loads(run("status", "--json").stdout)
+    assert set(after) == {
+        "runtime",
+        "prefix",
+        "port",
+        "home",
+        "containers",
+        "images",
+        "volume_pg",
+        "health",
+    }
+    assert after["runtime"] == "container" and after["prefix"] == PREFIX
+    assert after["port"] == int(PORT) and after["home"] == str(home)
+    assert set(after["containers"].values()) == {"running"}
+    assert after["images"]["current"] and after["images"]["previous"] is None
+    assert after["volume_pg"] is True and after["health"] is True
+
+
+def test_status_json_reports_unhealthy_with_exit_zero(sandbox):
+    run, _, _, _, state = sandbox
+    run("up")
+    (state / "health").write_text("503")
+
+    result = run("status", "--json")
+
+    assert json.loads(result.stdout)["health"] is False
+    assert run("status", check=False).returncode == 1  # plain status keeps its exit code
+
+
+def test_script_prepends_standard_tool_paths_for_apps():
+    probe = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'eval "$(sed -n "/^for _d in/,/^export PATH/p" "$0")"; echo "$PATH"',
+            str(SCRIPT),
+        ],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe.stdout.strip().startswith("/opt/homebrew/bin:/usr/local/bin:/usr/bin:")
+
+
 def test_script_passes_shell_syntax_check():
     subprocess.run(["bash", "-n", str(SCRIPT)], check=True)
+
+
+def test_first_upgrade_from_an_image_needs_no_dockerfile(sandbox):
+    """The tray app installs by pulling an image: no :current and no source to build from."""
+    run, calls, runs, _, _ = sandbox
+    run("upgrade", "--image", "registry.example/zebra-app:1", ZEBRA_WORK_SRC="/nonexistent")
+
+    assert ["image", "tag", "registry.example/zebra-app:1", f"{PREFIX}-app:current"] in calls()
+    assert not [c for c in calls() if c[0] == "build" and f"{PREFIX}-app:current" in c]
+    assert len(runs("web")) == 1 and len(runs("daemon")) == 1
