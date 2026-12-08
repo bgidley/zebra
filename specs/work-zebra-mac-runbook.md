@@ -32,8 +32,8 @@ Files, all in `~/Library/Application Support/ZebraWork/` (0700):
 | `backups/` | `backup` default and `pre-upgrade-<time>` folders | `backup`, `upgrade` |
 
 The sandbox sees none of this except `bridge/` (read-only) and the env values. Data lives in the
-named volumes `zebra-pgdata`, `zebra-library` (workflows, `.sync/outbox.jsonl`) and
-`zebra-commons-keys`.
+volume `zebra-pgdata`, host folders `data/library` (workflows, `.sync/outbox.jsonl`) and
+`data/commons-keys`.
 
 ### Install (once, on macOS 26, Apple silicon)
 
@@ -179,7 +179,7 @@ port, `uninstall --purge` at the end; 7 passed in 4 min 15 s on 2026-12-03).
 | owner secret in web / daemon | 0 `ZEBRA_PG_MIGRATE_*` variables, owner password found 0 times |
 | direct route out from web | `1.1.1.1:443` and the host's own address `:22`: `[Errno 101] Network is unreachable` |
 | through `zwr-egress` | `CONNECT example.com:443` → 200; `example.org:443` → 403; `169.254.169.254:443` → 403; `httpx.get("https://example.com")` → 200 via `HTTPS_PROXY`, `example.org` → `ProxyError 403` |
-| mounts of web and daemon | `zwr-library`, `zwr-commons-keys` volumes; bind `bridge → /bridge rw=false`; nothing else; root read-only (`touch /app/probe`: Read-only file system); no `~/.aws` |
+| mounts of web and daemon | `data/library`, `data/commons-keys` host folders (bind); bind `bridge → /bridge rw=false`; nothing else; root read-only (`touch /app/probe`: Read-only file system); no `~/.aws` |
 | networks | `zwr-int` `internal=true`; web and daemon on `zwr-int` only; egress on `zwr-int` + `podman` |
 | daemon | `python zebra-agent-web/manage.py run_daemon` via `with-extra-ca.sh`, read-only root; it ran routines against Postgres as `zebra_app` (and, without a Bedrock token, failed a goal with the expected "AWS session expired" notice) |
 | `upgrade` | rebuilt, migrated, healthy; `:previous` = old image; pre-upgrade backup written |

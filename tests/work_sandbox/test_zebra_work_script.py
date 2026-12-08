@@ -100,8 +100,11 @@ def test_up_builds_the_sandbox_topology(sandbox):
     run("up")
 
     assert ["network", "create", "--internal", f"{PREFIX}-int"] in calls()
-    for volume in ("pgdata", "library", "commons-keys"):
-        assert ["volume", "create", f"{PREFIX}-{volume}"] in calls()
+    assert ["volume", "create", f"{PREFIX}-pgdata"] in calls()
+    # web and daemon share these, so they are host folders (a named volume attaches to one VM)
+    assert (home / "data" / "library").is_dir()
+    assert (home / "data" / "commons-keys").is_dir()
+    assert stat.S_IMODE((home / "data" / "commons-keys").stat().st_mode) == 0o700
     order = [c[c.index("--name") + 1] for c in calls() if c[0] == "run" and "--name" in c]
     assert order == [f"{PREFIX}-{n}" for n in ("pg", "egress", "migrate", "embed", "web", "daemon")]
 
@@ -117,10 +120,14 @@ def test_app_containers_are_sandboxed(sandbox):
         assert _values(argv, "--network") == [f"{PREFIX}-int"]
         assert {"/tmp", "/app/workspace"} <= set(_values(argv, "--tmpfs"))
         mounts = _values(argv, "-v")
-        host_paths = [m for m in mounts if m.startswith("/")]
-        assert host_paths == [f"{home}/bridge:/bridge:ro"], mounts
+        assert sorted(mounts) == sorted(
+            [
+                f"{home}/bridge:/bridge:ro",
+                f"{home}/data/library:/root/.zebra/workflows",
+                f"{home}/data/commons-keys:/root/.zebra-agent/commons-keys",
+            ]
+        ), mounts
         assert not any(".aws" in m or "work.env" in m for m in mounts)
-        assert all(m.split(":")[0].startswith(f"{PREFIX}-") for m in mounts if m not in host_paths)
         assert len(_values(argv, "--env-file")) == 1
     (web,) = runs("web")
     assert _values(web, "-p") == [f"127.0.0.1:{PORT}:8000"]
@@ -265,7 +272,7 @@ def test_up_is_idempotent(sandbox):
     run("up")
 
     creates = [c for c in calls() if c[1:2] == ["create"]]
-    assert len(creates) == 4  # network + 3 volumes, once
+    assert len(creates) == 2  # network + the Postgres volume, once
     assert len(runs("pg")) == 1  # Postgres kept running
     assert len(runs("web")) == 2 and len(runs("daemon")) == 2  # app containers recreated
     assert (home / "db.env").read_text() == secrets
@@ -349,11 +356,7 @@ def test_restore_replaces_database_library_and_keys(sandbox, tmp_path):
     assert restore[-2:] == ["zebra", "zebra_owner"]
     drop = next(i for i, c in enumerate(calls()) if any("DROP DATABASE" in a for a in c))
     assert calls().index(restore) > drop
-    untars = [c for c in calls() if c[0] == "run" and "-i" in c]
-    assert [_values(c, "-v") for c in untars] == [
-        [f"{PREFIX}-library:/data"],
-        [f"{PREFIX}-commons-keys:/data"],
-    ]
+    assert not [c for c in calls() if c[0] == "run" and "-i" in c]  # untarred on the host
     assert len(runs("web")) == 2 and len(runs("daemon")) == 2  # up again after restoring
 
 
@@ -379,14 +382,21 @@ def test_restart_daemon_needs_a_running_stack(sandbox):
     assert runs("daemon") == []
 
 
-def test_backup_includes_the_commons_device_key_volume(sandbox, tmp_path):
-    run, calls, _, _, _ = sandbox
+def test_backup_and_restore_carry_the_library_and_device_key(sandbox, tmp_path):
+    run, _, _, home, _ = sandbox
     run("up")
+    (home / "data" / "commons-keys" / "device.key").write_text("secret")
+    (home / "data" / "library" / "wf.yaml").write_text("name: x")
+    out = tmp_path / "b"
+    run("backup", str(out))
+    (home / "data" / "commons-keys" / "device.key").unlink()
+    (home / "data" / "library" / "stale.yaml").write_text("old")
 
-    run("backup", str(tmp_path / "b"))
+    run("restore", str(out))
 
-    tars = [c for c in calls() if c[0] == "run" and "tar" in c]
-    assert [f"{PREFIX}-commons-keys:/data:ro"] in [_values(c, "-v") for c in tars]
+    assert (home / "data" / "commons-keys" / "device.key").read_text() == "secret"
+    assert (home / "data" / "library" / "wf.yaml").read_text() == "name: x"
+    assert not (home / "data" / "library" / "stale.yaml").exists()
 
 
 def test_example_env_carries_the_work_profile():
@@ -421,13 +431,14 @@ def test_uninstall_keeps_volumes_unless_purged(sandbox):
 
     run("uninstall")
     volumes = json.loads((state / "state.json").read_text())["volumes"]
-    assert len(volumes) == 3 and (home / "db.env").exists()
+    assert len(volumes) == 1 and (home / "db.env").exists()
+    assert (home / "data" / "library").is_dir()
 
     run("uninstall", "--purge")
     left = json.loads((state / "state.json").read_text())
     assert left["volumes"] == [] and left["networks"] == [] and left["running"] == {}
     assert not any(i.startswith(f"{PREFIX}-") for i in left["images"])
-    assert not (home / "db.env").exists()
+    assert not (home / "db.env").exists() and not (home / "data" / "library").exists()
     assert (home / "work.env").exists()
 
 
