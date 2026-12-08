@@ -16,11 +16,11 @@ tasks:
 
         Guidelines:
         - Use clear variable names
-        - Assign the final result to a variable called `result`
-        - Available modules: math, json, datetime, re, random, statistics, collections
         - You can use print() for debugging but the main output should be in `result`
         - Keep code simple and readable
         - Handle edge cases appropriately
+
+        {{python_sandbox}}
 
         Respond with ONLY the Python code, no explanations or markdown code blocks.
       prompt: "Write Python code to: {{goal}}"
