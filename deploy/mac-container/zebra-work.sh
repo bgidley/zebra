@@ -6,7 +6,12 @@
 #   zebra-work.sh restart [daemon]        recreate web + daemon (as up); `daemon`: only it
 #   zebra-work.sh upgrade [--image REF]   build (or take REF), migrate, restart; roll back to
 #                                         :previous on a failed health check
-#   zebra-work.sh status                  containers, images, volumes, health
+#   zebra-work.sh status                  containers, images, volumes, health (exit 1: not healthy)
+#   zebra-work.sh status --json           one JSON object for the menu-bar app; exit 0 whenever the
+#                                         runtime answered, health is in the JSON: {"runtime",
+#                                         "prefix","port","home","containers":{"pg","egress","web",
+#                                         "daemon": "running"|"stopped"},"images":{"current",
+#                                         "previous": id|null},"volume_pg":bool,"health":bool}
 #   zebra-work.sh backup [DIR]            pg_dump + library tarball + Commons keys, to DIR
 #   zebra-work.sh restore DIR             replace database, library and keys from a backup
 #   zebra-work.sh uninstall [--purge]     remove containers, network, images; --purge also
@@ -25,6 +30,9 @@
 # folder mounted is the bridge (read-only): the Bedrock token (WZ6) and the optional corporate
 # CA (corp-ca.pem). work.env is passed as environment, never mounted.
 #
+# PATH: an app launches this with a minimal PATH, so /opt/homebrew/bin, /usr/local/bin and
+# /usr/bin are prepended below when absent; the `container` / `podman` binary is found there.
+#
 # Settings (environment; defaults in brackets):
 #   ZEBRA_WORK_RUNTIME     container | podman                                    [container]
 #   ZEBRA_WORK_PREFIX      name prefix of containers, network, volumes, images  [zebra]
@@ -40,6 +48,11 @@
 #   ZEBRA_WORK_EGRESS_DNS  resolvers for zebra-egress (an internal network's DNS does not
 #                          forward)                [podman: the host's; container: runtime's]
 set -euo pipefail
+
+for _d in /usr/bin /usr/local/bin /opt/homebrew/bin; do   # homebrew ends up first
+  case ":$PATH:" in *":$_d:"*) ;; *) PATH="$_d:$PATH" ;; esac
+done
+export PATH
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNTIME="${ZEBRA_WORK_RUNTIME:-container}"
@@ -431,6 +444,9 @@ cmd_upgrade() {
   if [ -n "$ref" ]; then
     exists_image "$ref" || rt image pull "$ref"
     rt image tag "$ref" "$APP_IMAGE:candidate"
+    # A fresh install (the tray app, no source checkout) has no :current to keep: use the pulled
+    # image instead of building one from a Dockerfile that is not there.
+    exists_image "$APP_IMAGE:current" || rt image tag "$ref" "$APP_IMAGE:current"
   else
     build_app candidate
   fi
@@ -477,6 +493,31 @@ cmd_status() {
     echo "  health: not answering"
     return 1
   fi
+}
+
+json_str() {  # json_str VALUE: a JSON string literal (backslash and quote escaped)
+  local v=${1//\\/\\\\}
+  printf '"%s"' "${v//\"/\\\"}"
+}
+
+cmd_status_json() {
+  local c state=() img cur=null prev=null health=false vol=false id
+  for c in "$C_PG" "$C_EGRESS" "$C_WEB" "$C_DAEMON"; do
+    if is_running "$c"; then state+=(running); else state+=(stopped); fi
+  done
+  for img in current previous; do
+    id=null
+    if exists_image "$APP_IMAGE:$img"; then id="$(json_str "$(image_id "$APP_IMAGE:$img")")"; fi
+    if [ "$img" = current ]; then cur=$id; else prev=$id; fi
+  done
+  if exists_volume "$VOL_PG"; then vol=true; fi
+  if curl -sf --max-time 3 "http://127.0.0.1:$PORT/api/health/" >/dev/null 2>&1; then health=true; fi
+  printf '{"runtime": %s, "prefix": %s, "port": %s, "home": %s, ' \
+    "$(json_str "$RUNTIME")" "$(json_str "$P")" "$PORT" "$(json_str "$WORK_HOME")"
+  printf '"containers": {"pg": "%s", "egress": "%s", "web": "%s", "daemon": "%s"}, ' \
+    "${state[0]}" "${state[1]}" "${state[2]}" "${state[3]}"
+  printf '"images": {"current": %s, "previous": %s}, "volume_pg": %s, "health": %s}\n' \
+    "$cur" "$prev" "$vol" "$health"
 }
 
 tar_dir() {  # tar_dir DIR OUTFILE: a gzip tarball of a data folder
@@ -566,11 +607,13 @@ main() {
     down) runtime_ready; cmd_down ;;
     restart) cmd_restart "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
-    status) runtime_ready; cmd_status ;;
+    status)
+      runtime_ready
+      if [ "${1:-}" = --json ]; then cmd_status_json; else cmd_status; fi ;;
     backup) cmd_backup "$@" ;;
     restore) cmd_restore "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
-    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 2 ;;
+    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; [ -z "$cmd" ] || exit 2 ;;
   esac
 }
 

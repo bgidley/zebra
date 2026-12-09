@@ -4,6 +4,19 @@ Operator notes for the work Zebra (tracking #334). Sections are added per ticket
 and `zebra-work.sh` (WZ2, #336), the egress proxy (WZ3, #337) and the Bedrock token bridge (WZ6,
 #340). Design: `specs/work-zebra-mac-design.md`.
 
+## Install with the Zebra Work app (WZ7, #350): the recommended path
+
+Install `ZebraWork.pkg` (build: `deploy/mac-app/README.md`). It puts **Zebra Work.app** in
+`/Applications`, retires any old `com.zebra.*` launchd agents (it looks at what is actually
+installed; renamed to `*.plist.retired`), and opens the app. The first-run wizard checks the
+container runtime, `aws` and `uv`, creates `work.env` and the bridge folder, pulls the prebuilt
+images (`zebra-work.sh upgrade --image REF`) and runs `up`. The app then runs the host proxy
+(`hostproxy/hostproxy.py`, allowlist `hostproxy/allowlist.txt` + `ZEBRA_EGRESS_ALLOW`) and the
+Bedrock token refresher, and is the one login item. When the AWS SSO session ends, the menu
+shows "Bedrock expired" and a notification; **Log in** runs `aws sso login` and refreshes the
+token at once. Quit stops the proxy and asks whether to stop the stack. The manual launchd steps
+below and in the token-bridge section are the fallback for a Mac without the app.
+
 ## The sandbox and `zebra-work.sh` (WZ2, #336)
 
 One script runs the whole work Zebra: `deploy/mac-container/zebra-work.sh`. Topology, roles and
