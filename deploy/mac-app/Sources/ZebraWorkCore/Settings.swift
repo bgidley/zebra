@@ -95,7 +95,9 @@ public struct Preferences: Sendable, Equatable, Codable {
         allowlistPath.isEmpty ? paths.defaultAllowlist : URL(fileURLWithPath: (allowlistPath as NSString).expandingTildeInPath)
     }
 
-    public var zebraURL: URL { URL(string: "http://127.0.0.1:\(port)/")! }
+    /// `localhost`, not `127.0.0.1`: passkeys (WebAuthn) need a domain RP ID, and the server is
+    /// configured with `WEBAUTHN_RP_ID=localhost`.
+    public var zebraURL: URL { URL(string: "http://localhost:\(port)/")! }
 
     /// Where the host proxy listens. The egress container reaches the Mac through the container
     /// network's gateway (192.168.64.1 on Apple `container`), never through the Mac's loopback,
