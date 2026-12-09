@@ -16,7 +16,8 @@ public enum MenuRow: Sendable, Equatable {
 /// What the menu shows for a snapshot; the AppKit side only renders it.
 public enum MenuModel {
     public static func rows(
-        _ s: Snapshot, prefs: Preferences, launchAtLogin: Bool, needsSetup: Bool, now: Date = Date()
+        _ s: Snapshot, prefs: Preferences, launchAtLogin: Bool, needsSetup: Bool, now: Date = Date(),
+        proxyEndpoint: ProxyEndpoint? = nil
     ) -> [MenuRow] {
         var rows: [MenuRow] = []
         let overall = s.overall
@@ -40,7 +41,7 @@ public enum MenuModel {
             rows.append(.info("health: \(stack.health ? "OK" : "not answering")", indent: 1))
         }
         rows.append(.info("Bedrock: " + bedrockText(s.bedrock, now: now), indent: 0))
-        rows.append(.info("Proxy: " + proxyText(s.proxy, port: prefs.proxyPort), indent: 0))
+        rows.append(.info("Proxy: " + proxyText(s.proxy, endpoint: proxyEndpoint ?? ProxyEndpoint(host: "127.0.0.1", port: prefs.proxyPort)), indent: 0))
         rows.append(.separator)
 
         let up = s.stack?.health == true
@@ -84,11 +85,11 @@ public enum MenuModel {
         }
     }
 
-    public static func proxyText(_ p: ProxyState, port: Int) -> String {
+    public static func proxyText(_ p: ProxyState, endpoint: ProxyEndpoint) -> String {
         switch p {
         case .disabled: "off"
         case .starting: "starting"
-        case .healthy: "running on 127.0.0.1:\(port)"
+        case .healthy: "running on \(endpoint.listenArgument)"
         case .unhealthy: "not answering"
         case .restarting(let n): "restarting (attempt \(n))"
         case .notRunning(let why): "stopped (\(why))"

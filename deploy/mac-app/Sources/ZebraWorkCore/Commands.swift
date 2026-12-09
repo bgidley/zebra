@@ -126,10 +126,12 @@ public struct CommandFactory: Sendable {
     /// the Command Line Tools `/usr/bin/python3` is only a stub that pops up an install dialog,
     /// while `uv` is already required (the token refresher) and brings its own Python. The
     /// script is stdlib-only, so uv resolves nothing and starts it in well under a second.
+    public var proxyEndpoint: ProxyEndpoint { prefs.proxyEndpoint(workEnv) }
+
     public func hostproxy() -> Command {
         var args = [
             "run", "--script", resources.hostproxy.path,
-            "--listen", "127.0.0.1:\(prefs.proxyPort)",
+            "--listen", proxyEndpoint.listenArgument,
             "--allow-file", prefs.resolvedAllowlist(paths).path,
         ]
         if !prefs.proxyUpstream.isEmpty { args += ["--upstream", prefs.proxyUpstream] }
