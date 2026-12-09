@@ -46,7 +46,7 @@ public enum MenuModel {
 
         let up = s.stack?.health == true
         let idle = s.busy == nil
-        rows.append(.action(.openZebra, "Open Zebra (127.0.0.1:\(prefs.port))", enabled: up, prominent: false))
+        rows.append(.action(.openZebra, "Open Zebra (localhost:\(prefs.port))", enabled: up, prominent: false))
         if !expired {
             rows.append(.action(.login, "Log in to AWS…", enabled: idle, prominent: false))
         }

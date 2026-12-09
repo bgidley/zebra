@@ -239,7 +239,7 @@ import Testing
         #expect(t.contains("zebra-web: running"))
         #expect(t.contains("Bedrock: expires in 3 h 10 min"))
         #expect(t.contains("Proxy: running on 127.0.0.1:3129"))
-        #expect(rows.contains(.action(.openZebra, "Open Zebra (127.0.0.1:8100)", enabled: true, prominent: false)))
+        #expect(rows.contains(.action(.openZebra, "Open Zebra (localhost:8100)", enabled: true, prominent: false)))
         #expect(rows.contains(.action(.stopStack, "Stop stack", enabled: true, prominent: false)))
         #expect(rows.contains(.action(.login, "Log in to AWS…", enabled: true, prominent: false)))
         #expect(rows.contains(.toggle(.launchAtLogin, "Launch at login", on: false)))
@@ -251,7 +251,7 @@ import Testing
         let rows = MenuModel.rows(s, prefs: Preferences(), launchAtLogin: false, needsSetup: true, now: now)
         #expect(rows.contains(.action(.setup, "Set up Zebra Work…", enabled: true, prominent: true)))
         #expect(rows.contains(.action(.startStack, "Start stack", enabled: true, prominent: false)))
-        #expect(rows.contains(.action(.openZebra, "Open Zebra (127.0.0.1:8100)", enabled: false, prominent: false)))
+        #expect(rows.contains(.action(.openZebra, "Open Zebra (localhost:8100)", enabled: false, prominent: false)))
         #expect(titles(rows).contains("Proxy: stopped (exited with status 1)"))
     }
 
