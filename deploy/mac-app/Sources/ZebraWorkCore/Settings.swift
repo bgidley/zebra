@@ -96,7 +96,70 @@ public struct Preferences: Sendable, Equatable, Codable {
     }
 
     public var zebraURL: URL { URL(string: "http://127.0.0.1:\(port)/")! }
-    public var proxyHealthURL: URL { URL(string: "http://127.0.0.1:\(proxyPort)/__zebra_proxy_health")! }
+
+    /// Where the host proxy listens. The egress container reaches the Mac through the container
+    /// network's gateway (192.168.64.1 on Apple `container`), never through the Mac's loopback,
+    /// so the proxy must bind exactly the `host:port` that `work.env` hands the container as
+    /// `ZEBRA_EGRESS_PARENT_PROXY` (#357). Otherwise (no parent proxy, or a corporate proxy that
+    /// is not this Mac) it listens on loopback, `proxyPort`.
+    public func proxyEndpoint(
+        _ env: WorkEnv?, localAddresses: Set<String> = LocalAddresses.current()
+    ) -> ProxyEndpoint {
+        if let parent = env?["ZEBRA_EGRESS_PARENT_PROXY"], let ep = ProxyEndpoint(hostPort: parent),
+           ep.isThisMac(localAddresses: localAddresses) {
+            return ep
+        }
+        return ProxyEndpoint(host: "127.0.0.1", port: proxyPort)
+    }
+}
+
+public struct ProxyEndpoint: Sendable, Equatable {
+    public var host: String
+    public var port: Int
+
+    public init(host: String, port: Int) { self.host = host; self.port = port }
+
+    /// `host:port` with an IPv4 literal host and a valid port; anything else is not an endpoint.
+    public init?(hostPort: String) {
+        let parts = hostPort.trimmingCharacters(in: .whitespaces)
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, let port = Int(parts[1]), (1...65535).contains(port) else { return nil }
+        let octets = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4, octets.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false })
+        else { return nil }
+        self.init(host: String(parts[0]), port: port)
+    }
+
+    public var listenArgument: String { "\(host):\(port)" }
+    public var healthURL: URL { URL(string: "http://\(host):\(port)/__zebra_proxy_health")! }
+
+    /// True when the host is an address of this Mac, or inside Apple `container`'s default
+    /// vmnet subnet (192.168.64.0/24), whose gateway address only exists once the container
+    /// network is up: until then the proxy fails to bind and the supervisor retries.
+    public func isThisMac(localAddresses: Set<String>) -> Bool {
+        host == "127.0.0.1" || localAddresses.contains(host) || host.hasPrefix("192.168.64.")
+    }
+}
+
+public enum LocalAddresses {
+    /// IPv4 addresses of this Mac's interfaces.
+    public static func current() -> Set<String> {
+        var out = Set<String>()
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return out }
+        defer { freeifaddrs(head) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let sa = ptr.pointee.ifa_addr, sa.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            var addr = sockaddr_in()
+            memcpy(&addr, sa, MemoryLayout<sockaddr_in>.size)
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var inAddr = addr.sin_addr
+            if inet_ntop(AF_INET, &inAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                out.insert(buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            }
+        }
+        return out
+    }
 }
 
 public protocol PreferencesStore: Sendable {

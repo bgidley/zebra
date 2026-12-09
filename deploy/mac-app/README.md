@@ -84,7 +84,10 @@ its own Python, so the Command Line Tools are not needed) and the AWS CLI v2 (SS
 
 Stored in UserDefaults (`com.zebra.work.app`): AWS profile and region (default: `work.env`'s
 `ZEBRA_BEDROCK_SSO_PROFILE` / `AWS_REGION`), token mode (`key` / `session`), runtime, port,
-image reference, host proxy on/off, port (3129), allowlist file (default
+image reference, host proxy on/off, port (3129, used only when `work.env` has no
+`ZEBRA_EGRESS_PARENT_PROXY` pointing at this Mac: the proxy then binds exactly that `host:port`,
+e.g. `192.168.64.1:3128`, because containers reach the Mac through the container gateway, #357),
+allowlist file (default
 `~/Library/Application Support/ZebraWork/hostproxy-allow.txt`, seeded on first run from the bundled
 `hostproxy/allowlist.txt` (Kagi, Bedrock eu-west-1), merged by the proxy with
 `ZEBRA_EGRESS_ALLOW` from `work.env`) and upstream proxy.

@@ -145,7 +145,7 @@ public actor ServiceSupervisor {
     public func probeProxy() async {
         guard factory.prefs.proxyEnabled else { mutate { $0.proxy = .disabled }; return }
         guard proxyChild != nil else { return }  // restarting / notRunning already shown
-        let reply = await prober.get(factory.prefs.proxyHealthURL, timeout: 3)
+        let reply = await prober.get(factory.proxyEndpoint.healthURL, timeout: 3)
         let ok = reply?.status == 200
             && reply?.body.trimmingCharacters(in: .whitespacesAndNewlines) == "ok"
         if ok {

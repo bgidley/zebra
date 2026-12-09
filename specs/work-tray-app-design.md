@@ -24,6 +24,12 @@ No server data model change. On the Mac: `~/Library/Application Support/ZebraWor
   127.0.0.1:3129), `--allow-file` (default `allowlist.txt`: Kagi, Bedrock eu-west-1) merged with
   `--allow` and `ZEBRA_EGRESS_ALLOW`, `--upstream`, refuses private destinations, liveness at
   `GET /__zebra_proxy_health`. The egress container chains to it via `ZEBRA_EGRESS_PARENT_PROXY`.
+- **Where the proxy listens (#357):** the egress container cannot reach the Mac's loopback, only
+  the container gateway (192.168.64.1 on Apple `container`). The app binds the `host:port` in
+  `work.env`'s `ZEBRA_EGRESS_PARENT_PROXY` when that host is an address of this Mac or in
+  192.168.64.0/24 (the gateway exists only once the container network is up; until then the bind
+  fails and the supervisor retries with backoff); otherwise (no parent proxy, or a corporate
+  proxy) loopback `:3129`. Never `0.0.0.0`.
 - `zebra-work.sh` prepends `/opt/homebrew/bin:/usr/local/bin:/usr/bin` so it runs from an app.
 - CI jobs `publish:zebra-app` / `publish:zebra-egress` push to `$CI_REGISTRY_IMAGE`; the Mac runs
   `zebra-work.sh upgrade --image REF`. Single-arch (aarch64, matching the OCI A1 host and the Mac).

@@ -95,7 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.toolTip = "Zebra Work: \(snapshot.overall.title)"
         menu.removeAllItems()
         let needsSetup = resources.map { _ in SetupWizard.needsSetup(SetupWizard(factory: factory).checks()) } ?? true
-        let rows = MenuModel.rows(snapshot, prefs: prefs, launchAtLogin: loginItem.isEnabled, needsSetup: needsSetup)
+        let rows = MenuModel.rows(snapshot, prefs: prefs, launchAtLogin: loginItem.isEnabled, needsSetup: needsSetup,
+                                proxyEndpoint: factory.proxyEndpoint)
         for row in rows { menu.addItem(item(for: row)) }
     }
 
