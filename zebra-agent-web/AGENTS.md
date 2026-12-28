@@ -69,6 +69,7 @@ This file provides coding agent guidelines specific to the `zebra-agent-web` pac
 | `zebra_agent_web/storage.py` | DjangoStore (StateStore for workflow state) |
 | `zebra_agent_web/locking.py` | `first_for_update(queryset)`: lock and return one row without `LIMIT`. Never write `select_for_update().first()` (or a slice): Oracle refuses `FOR UPDATE` with `FETCH FIRST` and SQLite hides it (`tests/unit/test_locking.py` scans for it, #232) |
 | `zebra_agent_web/memory_store.py` | DjangoMemoryStore (MemoryStore for agent memory); `search_*` use Oracle vector search (#169); postmortems (`PostmortemModel`, #175) |
+| `zebra_agent_web/project_store.py` | DjangoProjectStore (ProjectStore, #361) over `ProjectModel` / `ProjectDocumentModel` / `ProjectGoalModel` (`zebra_projects`, `zebra_project_documents`, `zebra_project_goals`, migration 0040); writes lock the project row; `agent_engine.get_projects()`. `tests/unit/test_project_store.py` runs one contract against this and `InMemoryProjectStore` |
 | `zebra_agent_web/embeddings.py` | In-database embeddings (#169): `embedding VECTOR` columns, ONNX model load from Object Storage (resource principal), triggers, backfill, `vector_search_ready()`, `nearest_ids()`. Run `manage.py load_embedding_model [--strict]` (entrypoint runs it after `migrate`). See `specs/memory-vector-embeddings-design.md` |
 | `zebra_agent_web/metrics_store.py` | DjangoMetricsStore (MetricsStore for metrics); gym scores (`GymScoreModel`, table `zebra_gym_scores`, #171) |
 | `zebra_agent_web/api/models.py` | Django models for workflow data |

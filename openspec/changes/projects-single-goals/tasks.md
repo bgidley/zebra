@@ -1,6 +1,6 @@
 ## 1. Data (A)
-- [ ] 1.1 Dataclasses, errors, `ProjectStore` interface
-- [ ] 1.2 Models, migration 0040, `DjangoProjectStore`, `__project_store__` in extras, tests
+- [x] 1.1 Dataclasses, errors, `ProjectStore` interface
+- [x] 1.2 Models, migration 0040, `DjangoProjectStore`, `__project_store__` in extras, tests
 
 ## 2. Goal path (B)
 - [ ] 2.1 `project_id` in `queue_goal()`, `process_goal()` and `QueueGoalAction`; child processes
