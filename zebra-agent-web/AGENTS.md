@@ -70,6 +70,7 @@ This file provides coding agent guidelines specific to the `zebra-agent-web` pac
 | `zebra_agent_web/storage.py` | DjangoStore (StateStore for workflow state) |
 | `zebra_agent_web/locking.py` | `first_for_update(queryset)`: lock and return one row without `LIMIT`. Never write `select_for_update().first()` (or a slice): Oracle refuses `FOR UPDATE` with `FETCH FIRST` and SQLite hides it (`tests/unit/test_locking.py` scans for it, #232) |
 | `zebra_agent_web/memory_store.py` | DjangoMemoryStore (MemoryStore for agent memory); `search_*` use Oracle vector search (#169); postmortems (`PostmortemModel`, #175) |
+| `zebra_agent_web/api/project_views.py` | The project pages (#361), routes `project_*` under `/projects/`; every route is 404 for another user (route inventory in `tests/unit/test_project_pages.py`); goals post to `run_goal_execute` / `run_goal_queue` |
 | `zebra_agent_web/project_store.py` | DjangoProjectStore (ProjectStore, #361) over `ProjectModel` / `ProjectDocumentModel` / `ProjectGoalModel` (`zebra_projects`, `zebra_project_documents`, `zebra_project_goals`, migration 0040); writes lock the project row; `agent_engine.get_projects()`. `tests/unit/test_project_store.py` runs one contract against this and `InMemoryProjectStore` |
 | `zebra_agent_web/project_deletion.py` | Permanent deletion of a project and its traces, behind `DjangoProjectStore.delete_project` (#361): finds processes (goals, `__project_id__`, children, replays, postmortems), refuses while any is busy. `DjangoStore.save_process` saves a project's process under the project row lock and never creates one for a missing project. A new table holding goal text must be added here (`tests/unit/test_project_deletion.py` searches every model) |
 | `zebra_agent_web/embeddings.py` | In-database embeddings (#169): `embedding VECTOR` columns, ONNX model load from Object Storage (resource principal), triggers, backfill, `vector_search_ready()`, `nearest_ids()`. Run `manage.py load_embedding_model [--strict]` (entrypoint runs it after `migrate`). See `specs/memory-vector-embeddings-design.md` |
@@ -632,6 +633,7 @@ POST /api/tasks/<task_id>/complete/
 | `/run/` | `run_goal_form` | Goal input form (includes priority/deadline/queue options) |
 | `/run/execute/` | `run_goal_execute` | Start goal execution; optional `project_id` (#361) |
 | `/run/queue/` | `run_goal_queue` | Queue goal for deferred daemon execution; optional `project_id` (#361) |
+| `/projects/`, `/projects/<id>/…` | `project_views.project_*` | Projects: list, create, edit, archive, delete, notes, goals (#361; no nav entry until #366) |
 | `/runs/` | `recent_runs` | Legacy: redirects to `/activity/?show_completed=true` |
 | `/runs/in-progress/` | `in_progress_runs` | Legacy: redirects to `/activity/` |
 | `/runs/<id>/` | `run_detail` | Run details with diagram (includes cost column) |
