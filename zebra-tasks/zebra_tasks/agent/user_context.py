@@ -13,6 +13,9 @@ PROJECT_ID_KEY = "__project_id__"
 #: The user's own goal, on a process whose ``goal`` has project text appended (#361).
 PLAIN_GOAL_KEY = "__plain_goal__"
 
+#: The run an ``llm_agent`` tool call created for its child process (#361).
+TOOL_RUN_ID_KEY = "__tool_run_id__"
+
 USER_PROPERTY_KEYS = (
     "__user_id__",
     "__user_display_name__",

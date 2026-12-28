@@ -20,6 +20,6 @@
 - [x] 5.1 List, create, edit, archive, delete, notes, project page with goal form and history
 
 ## 6. Delivery
-- [ ] 6.1 Independent review of the combined diff
+- [x] 6.1 Independent review of the combined diff
 - [x] 6.2 `specs/projects-design.md`, `specs/AGENTS.md`, `specs/zebra-as-is.md`
 - [ ] 6.3 Full tests, browser check, CI, deploy, outcome review

@@ -14,8 +14,12 @@ Migration `0040`: `zebra_projects`, `zebra_project_documents` (`source` `user` /
 project raises the same `ProjectNotFoundError` as a missing one. Limits (`zebra_agent/projects.py`): name 200,
 topic 2,000, instructions 8,000, note title 200, all notes together 20,000 characters.
 
+`zebra_process_instances.project_id` (indexed) is filled from `__project_id__` by `save_process`; deletion uses it
+rather than searching the JSON, which Oracle only searches part of.
+
 Process properties: `__project_id__` (root and children, via `copy_user_properties()`), `project_context` (root
-only, written when the goal starts), `__plain_goal__` (child: the goal without project text, for the audit).
+only, written when the goal starts), `__plain_goal__` (child: the goal without project text, for the audit),
+`__tool_run_id__` (the run an `llm_agent` tool call created).
 
 ## 3. Interfaces
 - `queue_goal(project_id=)`, `AgentLoop.process_goal(project_id=)`, the `queue_goal` action: all create the
@@ -38,7 +42,8 @@ only, written when the goal starts), `__plain_goal__` (child: the goal without p
 6. **Deletion** (`project_deletion.py`) is one transaction under the project's row lock. It removes the goals'
    process trees, postmortem processes, replays, runs, workflow memories and postmortems, and refuses while any
    of them is running or waiting. `DjangoStore.save_process` takes the same lock for project processes, so the
-   daemon cannot write a deleted goal back.
+   daemon cannot write a deleted goal back, and the engine discards a step's result once its process is gone.
+   A `run_id` that a process merely carries is never followed: a workflow can be given any run's id.
 
 Deletion keeps, and the confirmation page names: workflows written for the project's goals, the ethics audit,
 bug reports, dream cycle reports, and other goals that recalled the project's runs.
@@ -50,4 +55,6 @@ None.
 - Until #366 other goals can recall project runs through workflow memory and history.
 - The ethics audit's reasoning can quote project text and is never deleted.
 - An explicit `add_knowledge` step in a workflow still stores knowledge during a project goal.
+- Feedback on a run with no metrics record is no longer added to conceptual memory: it cannot be shown to be
+  outside a project.
 - All notes go into several prompts per goal; the 20,000 character limit bounds the cost until #362.

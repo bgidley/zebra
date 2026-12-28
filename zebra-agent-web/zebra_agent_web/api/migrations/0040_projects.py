@@ -10,6 +10,17 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.AddField(
+            model_name="processinstancemodel",
+            name="project_id",
+            field=models.CharField(
+                blank=True,
+                db_index=True,
+                help_text="__project_id__ (#361)",
+                max_length=36,
+                null=True,
+            ),
+        ),
         migrations.CreateModel(
             name="ProjectModel",
             fields=[

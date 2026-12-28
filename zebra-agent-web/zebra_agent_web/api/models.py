@@ -43,6 +43,9 @@ class ProcessInstanceModel(models.Model):
     definition_id = models.CharField(max_length=255, db_index=True)
     state = models.CharField(max_length=50, db_index=True)
     user_id = models.IntegerField(null=True, blank=True, db_index=True)
+    project_id = models.CharField(
+        max_length=36, null=True, blank=True, db_index=True, help_text="__project_id__ (#361)"
+    )
     properties = models.TextField(
         blank=True, default="{}", help_text="JSON serialized properties dict"
     )

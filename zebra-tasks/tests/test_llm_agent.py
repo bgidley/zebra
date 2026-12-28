@@ -364,6 +364,7 @@ async def test_calls_a_workflow_tool_as_a_subflow(engine, store, provider, metri
     (run,) = await metrics.get_recent_runs(limit=5)
     assert run.cost == 0.0
     assert run.id == child.properties["run_id"]
+    assert run.id == child.properties["__tool_run_id__"]  # how project deletion finds it (#361)
     assert run.goal == "[tool] zebra news"
 
 

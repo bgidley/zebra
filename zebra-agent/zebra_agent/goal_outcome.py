@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
+from zebra.core.engine import MANUAL_REVIEW_FLAG
 from zebra.core.models import ProcessState
 
 from zebra_agent.human_tasks import find_pending_human_task
@@ -76,7 +77,7 @@ def goal_outcome(
     Args:
         process: The goal's root process, or None if it no longer exists.
         run: The goal's run record, if one was written.
-        waiting: Whether a RUNNING process is parked on a human task.
+        waiting: Whether a RUNNING process is parked on a human task or a manual review.
 
     Returns:
         The outcome. With neither a process nor a run it is ``failed``.
@@ -197,9 +198,26 @@ def _unlinked_outcome(created_at: datetime) -> GoalOutcome:
     return GoalOutcome("failed", NEVER_LINKED)
 
 
+async def _needs_review(engine: WorkflowEngine, process_id: str) -> bool:
+    """Whether crash recovery left a step of this goal for a person to check (#130)."""
+    for task in await engine.store.get_running_tasks():
+        if not task.properties.get(MANUAL_REVIEW_FLAG):
+            continue
+        current, seen = task.process_id, set()
+        while current and current not in seen:
+            if current == process_id:
+                return True
+            seen.add(current)
+            process = await engine.store.load_process(current)
+            current = process.parent_process_id if process is not None else None
+    return False
+
+
 async def _is_waiting(engine: WorkflowEngine, process_id: str) -> bool:
     try:
-        return await find_pending_human_task(engine, process_id) is not None
+        if await find_pending_human_task(engine, process_id) is not None:
+            return True
+        return await _needs_review(engine, process_id)
     except Exception:  # noqa: BLE001 - the goal is still known to be running
         logger.warning("Could not look for a human task in %s", process_id, exc_info=True)
         return False

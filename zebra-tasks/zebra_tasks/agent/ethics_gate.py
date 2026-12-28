@@ -428,7 +428,11 @@ class EthicsGateAction(TaskAction):
         except Exception as e:
             return TaskResult.fail(f"Failed to get LLM provider for ethics gate: {e}")
 
-        logger.info("Ethics %s evaluation for goal: %s...", check_type, goal[:100])
+        logger.info(
+            "Ethics %s evaluation for goal: %s...",
+            check_type,
+            plain_goal(goal, context.process.properties)[:100],
+        )
 
         try:
             response = await provider.complete(

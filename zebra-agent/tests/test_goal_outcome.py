@@ -5,16 +5,19 @@ the way a goal ends matters, so that a change to the loop shows up here.
 """
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from zebra.core.engine import WorkflowEngine
+from zebra.core.engine import MANUAL_REVIEW_FLAG, WorkflowEngine
 from zebra.core.models import (
     ProcessDefinition,
     ProcessInstance,
     ProcessState,
     TaskDefinition,
+    TaskInstance,
     TaskResult,
+    TaskState,
 )
 from zebra.storage.memory import InMemoryStore
 from zebra.tasks.base import TaskAction
@@ -524,3 +527,33 @@ async def test_a_broken_human_task_search_leaves_the_goal_running(env):
         row = await e.row()
 
     assert row.status == "running"
+
+
+async def test_a_step_left_for_manual_review_is_waiting(env):
+    """Crash recovery parks an interrupted step for a person; the task itself stays RUNNING."""
+    engine, projects = SimpleNamespace(store=InMemoryStore()), InMemoryProjectStore()
+    project = await projects.create_project(1, "P")
+    await projects.record_goal(1, project.id, "g", "run-review")
+    root = _process(ProcessState.RUNNING, __user_id__=1)
+    child = root.model_copy(update={"id": "child-review", "parent_process_id": root.id})
+    now = root.created_at
+    flagged = TaskInstance(
+        id="t-review",
+        process_id=child.id,
+        task_definition_id="t",
+        state=TaskState.RUNNING,
+        foe_id="f",
+        properties={MANUAL_REVIEW_FLAG: True},
+        created_at=now,
+        updated_at=now,
+    )
+    for process in (root, child):
+        await engine.store.save_process(process)
+    await engine.store.save_task(flagged)
+    await projects.set_goal_process(1, "run-review", root.id)
+    args = (projects, InMemoryMetricsStore(), engine, 1, project.id)
+
+    assert [row.status for row in await project_goal_history(*args)] == ["waiting"]
+
+    await engine.store.save_task(flagged.model_copy(update={"properties": {}}))
+    assert [row.status for row in await project_goal_history(*args)] == ["running"]

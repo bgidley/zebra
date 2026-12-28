@@ -64,9 +64,11 @@ status, error, workflow_name)`. It lives in the same module.
 
 ### Deletion
 `delete_project()` refuses (`ProjectBusyError`) while a goal is executing or waiting. Queued goals are deleted. In one
-transaction it removes the process trees (found by `ProjectGoal.process_id` and by `__project_id__` in the
-user's process properties, so a crash before linking leaves nothing), their tasks, tokens, locks and events,
-the runs, workflow memories and postmortems by `run_id`, then the project rows. The ethics audit is kept, as
+transaction it removes the process trees (found by `ProjectGoal.process_id` and by the indexed `project_id`
+column that `save_process` fills from `__project_id__`, so a crash before linking leaves nothing), their tasks,
+tokens, locks and events, the runs, workflow memories and postmortems by `run_id`, then the project rows. The
+runs are the project's goals plus `llm_agent` tool runs (`__tool_run_id__`). A plain `run_id` property proves
+nothing, since a workflow can be given any run's id as an input. The ethics audit is kept, as
 for user deletion; the confirmation says so. LLM spend rows hold no text and are kept.
 Also kept, and named on the confirmation page: workflow definitions and library files written for a project
 goal (shared, #366 makes leaky ones private and deletable with the project), bug reports, dream cycle reports,

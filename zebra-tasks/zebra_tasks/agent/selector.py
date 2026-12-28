@@ -9,6 +9,7 @@ from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import with_previous_run
 from zebra_tasks.agent.project_context import with_project_context
+from zebra_tasks.agent.user_context import plain_goal
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, extract_voice, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -385,7 +386,9 @@ Note: create_new and create_variant are mutually exclusive. If use_existing, bot
             await callback("selecting_workflow", {"available_count": len(workflows)})
 
         logger = self._get_logger()
-        logger.info(f"Selecting workflow for goal: {goal[:100]}...")
+        logger.info(
+            f"Selecting workflow for goal: {plain_goal(goal, context.process.properties)[:100]}..."
+        )
         logger.info(f"Available workflows: {len(workflows)}, shortlist: {len(shortlist)}")
 
         try:

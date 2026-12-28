@@ -17,10 +17,12 @@ from types import SimpleNamespace
 
 import pytest
 from django.apps import apps
-from django.db import connection
+from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from zebra.core.engine import WorkflowEngine
-from zebra.core.models import ProcessDefinition, ProcessState, TaskDefinition
+from zebra.core.models import ProcessDefinition, ProcessState, TaskDefinition, TaskResult
+from zebra.tasks.base import TaskAction
 from zebra.tasks.registry import ActionRegistry
 from zebra_agent.deletion import DataDeletor
 from zebra_agent.export import DataExporter
@@ -105,6 +107,7 @@ def _process(*, state: str = "complete", user_id=ALICE, parent=None, pid=None, *
         definition_id="def-1",
         state=state,
         user_id=user_id,
+        project_id=props.get("__project_id__"),  # as DjangoStore.save_process does
         properties=json.dumps(props),
         parent_process_id=parent,
         created_at=now,
@@ -211,12 +214,12 @@ async def _seed(store: DjangoProjectStore, marker: str, user_id: int = ALICE) ->
     await store.set_goal_process(user_id, run_id, root)
     child = _process(user_id=None, parent=root, goal=marker)
     grandchild = _process(user_id=None, parent=child, answer=marker)
-    tool_child = _process(user_id=user_id, parent=child, run_id=tool_run_id, goal=marker)
+    tool_ids = {"run_id": tool_run_id, "__tool_run_id__": tool_run_id}
+    tool_child = _process(user_id=user_id, parent=child, **tool_ids, goal=marker)
 
-    # Its postmortem process from before __project_id__ was carried, and replays.
-    postmortem = _process(user_id=user_id, run_id=run_id, goal=marker)
-    replay = _process(user_id=user_id, __replay__={"of": child}, goal=marker)
-    follow_on = _process(user_id=None, source_process_id=root, proposed_value=marker)
+    # Its postmortem process and a replay: separate root processes.
+    postmortem = _process(user_id=user_id, run_id=run_id, **own)
+    replay = _process(user_id=user_id, __replay__={"of": child}, **own)
 
     # A queued goal, and a failed one that crashed before its process was linked.
     queued_run, unlinked_run = _id(), _id()
@@ -228,7 +231,7 @@ async def _seed(store: DjangoProjectStore, marker: str, user_id: int = ALICE) ->
         user_id=user_id, state="failed", run_id=unlinked_run, __error__=marker, **own
     )
 
-    processes = [root, child, grandchild, tool_child, postmortem, replay, follow_on]
+    processes = [root, child, grandchild, tool_child, postmortem, replay]
     processes += [queued, unlinked]
     for pid in processes:
         _engine_rows(pid, marker, user_id)
@@ -269,11 +272,11 @@ async def test_no_text_of_the_project_is_left_anywhere_but_the_ethics_audit(stor
         "projects": 1,
         "documents": 1,
         "goals": 3,
-        "processes": 9,
-        "tasks": 9,
-        "flows_of_execution": 9,
-        "process_locks": 9,
-        "process_events": 9,
+        "processes": 8,
+        "tasks": 8,
+        "flows_of_execution": 8,
+        "process_locks": 8,
+        "process_events": 8,
         "runs": 3,
         "task_executions": 3,
         "workflow_memories": 3,
@@ -330,12 +333,96 @@ async def test_a_run_another_project_recorded_is_not_taken(store):
     theirs = _id()
     await store.record_goal(ALICE, other.id, "g", theirs)
     _run_rows(theirs, "ZZMARKER-other")
-    _process(__project_id__=mine.id, run_id=theirs)
+    _process(__project_id__=mine.id, run_id=theirs, __tool_run_id__=theirs)
 
     counts = await store.delete_project(ALICE, mine.id)
 
     assert (counts["processes"], counts["runs"], counts["workflow_memories"]) == (1, 0, 0)
     assert WorkflowRunModel.objects.filter(id=theirs).exists()
+
+
+async def test_a_run_a_workflow_was_only_told_about_is_not_taken(store):
+    """A project goal's sub-workflow gets another run's id as an input ("explain that run")."""
+    a = await _seed(store, "ZZMARKER-alpha")
+    outside_run = _id()
+    outside = _process(run_id=outside_run, goal="ZZMARKER-outside")
+    _run_rows(outside_run, "ZZMARKER-outside")
+    _postmortem(outside_run, "ZZMARKER-outside")
+    explainer = _process(parent=a.child, run_id=outside_run, __project_id__=a.project.id)
+    before = _rows_with("ZZMARKER-outside")
+
+    await store.delete_project(ALICE, a.project.id)
+
+    assert _rows_with("ZZMARKER-outside") == before
+    assert ProcessInstanceModel.objects.filter(id=outside).exists()
+    assert not ProcessInstanceModel.objects.filter(id=explainer).exists()
+
+
+async def test_lookups_do_not_grow_with_the_number_of_goals(store):
+    project = await store.create_project(ALICE, "Many")
+    for i in range(60):
+        await store.record_goal(ALICE, project.id, "g", f"run-{i}")
+        root = _process(run_id=f"run-{i}", __project_id__=project.id)
+        await store.set_goal_process(ALICE, f"run-{i}", root)
+        _process(parent=root)
+
+    with CaptureQueriesContext(connection) as queries:
+        with transaction.atomic():
+            states, runs = project_deletion._lock_processes(ALICE, project.id)
+
+    assert (len(states), len(runs)) == (120, 60)
+    assert len(queries) < 15
+    assert not any("LIKE" in q["sql"].upper() for q in queries)
+
+
+async def test_a_replay_of_a_project_goal_belongs_to_the_project(store):
+    engine = _engine(store)
+    project, process = await _queued(engine, store)
+    await engine.start_process(process.id)
+    [task] = await engine.get_pending_tasks(process.id)
+    await engine.complete_task(task.id)
+
+    replay = await engine.create_replay(process.id)
+    counts = await store.delete_project(ALICE, project.id)
+
+    assert counts["processes"] == 2
+    assert not ProcessInstanceModel.objects.filter(id=replay.id).exists()
+
+
+async def test_a_step_finishing_after_the_deletion_writes_nothing_back(store):
+    """A cancelled goal's long call returns once its lock has lapsed and the project is gone."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(TaskAction):
+        async def run(self, task, context):
+            started.set()
+            await release.wait()
+            return TaskResult.ok(output="ZZMARKER-queued")
+
+    engine = _engine(store)
+    engine.actions.register_action("slow", Slow)
+    definition = ProcessDefinition(
+        id="slow-def",
+        name="Slow",
+        first_task_id="slow",
+        tasks={"slow": TaskDefinition(id="slow", name="Slow", action="slow")},
+        routings=[],
+    )
+    project = await store.create_project(ALICE, "ZZMARKER-queued")
+    process = await engine.create_process(
+        definition, properties={"__project_id__": project.id, "__user_id__": ALICE}
+    )
+    run = asyncio.create_task(engine.start_process(process.id))
+    await started.wait()
+    await engine.fail_process(process.id, "Cancelled")
+    ProcessLockModel.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+    await store.delete_project(ALICE, project.id)
+
+    release.set()
+    await asyncio.gather(run, return_exceptions=True)
+
+    assert _models_with("ZZMARKER-queued") == set()
+    assert not TaskInstanceModel.objects.filter(process_id=process.id).exists()
 
 
 async def test_a_process_that_was_never_linked_is_found_by_its_property(store):
@@ -411,8 +498,8 @@ async def test_refused_while_executing_or_waiting_and_nothing_changes(store, who
         "root": lambda: a.root,
         "unlinked": lambda: _process(__project_id__=a.project.id),
         "child": lambda: a.child,  # under a finished goal, e.g. spawned with wait: false
-        "postmortem": lambda: _process(run_id=a.run_id),
-        "replay": lambda: _process(__replay__={"of": a.root}),
+        "postmortem": lambda: _process(run_id=a.run_id, __project_id__=a.project.id),
+        "replay": lambda: _process(__replay__={"of": a.root}, __project_id__=a.project.id),
     }[who]()
     ProcessInstanceModel.objects.filter(id=extra).update(state=state)
     before = _everything()

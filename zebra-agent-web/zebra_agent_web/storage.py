@@ -159,6 +159,7 @@ class DjangoStore(StateStore):
             props = process.properties or {}
             # Stamp user_id from process properties; fall back to current request user.
             user_id = props.get("__user_id__") or get_current_user_id()
+            project_id = props.get("__project_id__") or None
             defaults = {
                 "definition_id": process.definition_id,
                 "state": process.state.value,
@@ -171,8 +172,8 @@ class DjangoStore(StateStore):
                 "updated_at": process.updated_at,
                 "completed_at": process.completed_at,
                 "user_id": user_id,
+                "project_id": project_id,
             }
-            project_id = props.get("__project_id__")
             if not project_id:
                 ProcessInstanceModel.objects.update_or_create(id=process.id, defaults=defaults)
                 return

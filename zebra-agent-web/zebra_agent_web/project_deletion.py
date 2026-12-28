@@ -18,15 +18,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
-from functools import reduce
-from operator import or_
 from typing import Any
 
 from django.db.models import Q
 from django.utils import timezone
 from zebra.core.models import ProcessState
-from zebra.core.replay import REPLAY_KEY
 from zebra_agent.projects import ProjectBusyError
+from zebra_tasks.agent.user_context import TOOL_RUN_ID_KEY
 
 from zebra_agent_web.api.models import (
     FlowOfExecutionModel,
@@ -45,8 +43,6 @@ from zebra_agent_web.api.models import (
 
 # Oracle allows 1,000 items in an IN list; SQLite limits bound parameters.
 _BATCH = 500
-# How many LIKE conditions one search of the process properties combines.
-_NEEDLES = 50
 # Anything else (running, paused) is executing or waiting on a person.
 _IDLE_STATES = frozenset(
     s.value for s in (ProcessState.CREATED, ProcessState.COMPLETE, ProcessState.FAILED)
@@ -76,81 +72,43 @@ def _properties(raw: str | None) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _links_to(
-    props: dict[str, Any], project_id: str, process_ids: set[str], run_ids: set[str]
-) -> bool:
-    """Whether a process's properties tie it to the project (exact values, not mentions)."""
-
-    def _in(value: Any, ids: set[str]) -> bool:
-        return isinstance(value, str) and value in ids
-
-    replay = props.get(REPLAY_KEY)
-    return (
-        props.get("__project_id__") == project_id
-        or _in(props.get("run_id"), run_ids)  # e.g. its Postmortem process
-        or _in(props.get("source_process_id"), process_ids)  # started by one of them
-        or (isinstance(replay, dict) and _in(replay.get("of"), process_ids))
-    )
-
-
-def _linked_processes(
-    user_id: int,
-    project_id: str,
-    goal_process_ids: set[str],
-    known: set[str],
-    run_ids: set[str],
-) -> set[str]:
-    """Ids of the user's processes that belong to the project, given what is known so far."""
-    owned = ProcessInstanceModel.objects.filter(_ours(user_id))
-    found: set[str] = set()
-    for batch in _batches(goal_process_ids):
-        found.update(owned.filter(id__in=batch).values_list("id", flat=True))
-    for batch in _batches(known):
-        found.update(owned.filter(parent_process_id__in=batch).values_list("id", flat=True))
-    # ``properties`` is a CLOB: narrow with LIKE, then parse and compare exactly.
-    needles = [project_id, f'"{REPLAY_KEY}"', '"source_process_id"', *sorted(run_ids)]
-    for start in range(0, len(needles), _NEEDLES):
-        condition = reduce(
-            or_, (Q(properties__contains=n) for n in needles[start : start + _NEEDLES])
-        )
-        for pid, raw in owned.filter(condition).values_list("id", "properties").iterator():
-            if _links_to(_properties(raw), project_id, known, run_ids):
-                found.add(pid)
-    return found
-
-
 def _lock_processes(user_id: int, project_id: str) -> tuple[dict[str, str], set[str]]:
     """Find and row-lock the project's processes; return ``({id: state}, run_ids)``.
 
-    Repeats until nothing new turns up, since each process found can lead to more
-    (children, replays, its run's postmortem).
+    A process belongs to the project when it carries its id (goals, their children, tool
+    calls, postmortems and replays), is linked to one of its goals, or descends from one
+    that does. A run belongs to it when it is one of its goals or an ``llm_agent`` tool run
+    of such a process. A ``run_id`` a process merely carries proves nothing: a workflow can
+    be handed any run's id as an input.
     """
     goals = list(
         ProjectGoalModel.objects.filter(project_id=project_id).values_list("run_id", "process_id")
     )
     run_ids = {run_id for run_id, _ in goals if run_id}
-    goal_process_ids = {process_id for _, process_id in goals if process_id}
+    owned = ProcessInstanceModel.objects.filter(_ours(user_id))
+
+    frontier = set(owned.filter(project_id=project_id).values_list("id", flat=True))
+    for batch in _batches({process_id for _, process_id in goals if process_id}):
+        frontier.update(owned.filter(id__in=batch).values_list("id", flat=True))
     states: dict[str, str] = {}
-    while True:
-        found = _linked_processes(user_id, project_id, goal_process_ids, set(states), run_ids)
-        new = found - states.keys()
-        if not new:
-            return states, run_ids
-        mentioned: set[str] = set()
-        for batch in _batches(new):
+    tool_runs: set[str] = set()
+    while frontier:
+        children: set[str] = set()
+        for batch in _batches(frontier):
             rows = ProcessInstanceModel.objects.select_for_update().filter(id__in=batch)
             for pid, state, raw in rows.values_list("id", "state", "properties"):
                 states[pid] = state
-                run_id = _properties(raw).get("run_id")
-                if isinstance(run_id, str) and run_id:
-                    mentioned.add(run_id)
-        # Never take a run that another project recorded as its own.
-        for batch in _batches(mentioned):
-            others = ProjectGoalModel.objects.filter(run_id__in=batch)
-            mentioned.difference_update(
-                others.exclude(project_id=project_id).values_list("run_id", flat=True)
-            )
-        run_ids |= mentioned
+                tool_run = _properties(raw).get(TOOL_RUN_ID_KEY)
+                if isinstance(tool_run, str) and tool_run:
+                    tool_runs.add(tool_run)
+            children.update(owned.filter(parent_process_id__in=batch).values_list("id", flat=True))
+        frontier = children - states.keys()
+
+    # Never take a run that another project recorded as its own.
+    for batch in _batches(tool_runs):
+        others = ProjectGoalModel.objects.filter(run_id__in=batch).exclude(project_id=project_id)
+        run_ids.update(set(batch) - set(others.values_list("run_id", flat=True)))
+    return states, run_ids
 
 
 def _refuse_if_busy(states: dict[str, str]) -> None:

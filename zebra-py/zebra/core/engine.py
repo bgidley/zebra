@@ -854,8 +854,16 @@ class WorkflowEngine:
         # goal timeout, #183). fail_process already failed this task; applying the
         # result would route on a dead process and saving the stale copy below
         # would revert it to RUNNING.
+        # Or it may have been deleted (#361): saving would write part of it back.
         current = await self.store.load_process(process.id)
-        if current is not None and current.state in _TERMINAL_PROCESS_STATES:
+        if current is None:
+            logger.warning(
+                "Discarding result of task %s: process %s was deleted while it ran",
+                task.id,
+                process.id,
+            )
+            return
+        if current.state in _TERMINAL_PROCESS_STATES:
             logger.warning(
                 "Discarding result of task %s: process %s became %s while it ran",
                 task.id,
