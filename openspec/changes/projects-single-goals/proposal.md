@@ -30,8 +30,8 @@ File upload and search (#362), goal series (#363), isolation of runs and memorie
 
 | # | Outcome | How we'll know |
 |---|---|---|
-| O1 | A goal run in a project follows its instructions and uses its notes; the same goal outside does not | Prompt-capture tests for "run now" and queued goals; one real goal in prod |
+| O1 | A goal run in a project follows its instructions and uses its notes; goals with no project behave as before | Prompt-capture tests for "run now" and queued goals; prompts of a goal with no project are unchanged; one real goal in prod |
 | O2 | A goal stays in its project when continued or when it queues another goal | Tests on the web and API continue paths and `queue_goal` action |
-| O3 | Project history tells the truth about each goal | An ethics-rejected goal shows as rejected, a parked one as waiting |
-| O4 | Another user cannot open a project or run goals in it | Two-user tests on every project route and on both goal paths |
-| O5 | Deleting a project leaves none of its text behind | Test searches every project, run, memory, postmortem and process table for a marker string |
+| O3 | Project history shows each goal's real outcome | One test per status: queued, running, waiting on a person, succeeded, failed, rejected by the ethics gate (which ends COMPLETE) |
+| O4 | Another user cannot open, change, delete or run goals in a project | A test that lists every project route from the URL config and gets 404 as a second user, so a new route cannot be missed; both goal paths refuse too |
+| O5 | Deleting a project leaves none of its text behind, and never cuts off a goal in progress | A marker string is gone from every project, run, memory, postmortem and process table; queued goals are removed; with a running or waiting goal, deletion is refused with a clear message and nothing changes |
