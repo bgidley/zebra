@@ -1,6 +1,6 @@
 # F10: Data Deletion (REQ-DATA-005)
 
-**GitLab issue**: #10
+**GitLab issues**: #10, #361 (projects)
 **Status**: Implemented
 
 ## Goal & scope
@@ -52,7 +52,10 @@ Response (200):
     "knowledge_entries": 5,
     "profile_versions": 1,
     "profiles": 1,
-    "grand_total": 25
+    "projects": 1,
+    "project_documents": 2,
+    "project_goals": 3,
+    "grand_total": 31
   },
   "errors": []
 }
@@ -83,6 +86,8 @@ print(report.total())  # grand total of affected rows
 
 Hard delete order (single atomic transaction):
 
+0. Lock the user's `ProjectModel` rows, then delete `ProjectDocumentModel`, `ProjectGoalModel`
+   and `ProjectModel` (#361; first, so lock order matches project-process saves)
 1. Collect `process_ids` for user
 2. Delete `TaskInstanceModel` where `process_id__in`
 3. Delete `FlowOfExecutionModel` where `process_id__in`
@@ -95,6 +100,25 @@ Hard delete order (single atomic transaction):
 10. Collect `profile_ids`, delete `ValuesProfileVersionModel`, then `ValuesProfileModel`
 
 Soft delete: single UPDATE on `KnowledgeEntryModel` setting `deleted_at = now()` where `deleted_at IS NULL`.
+
+## Deleting one project (#361)
+
+`ProjectStore.delete_project(user_id, project_id)` (Django: `project_deletion.py`) is separate
+from the user-data modes above and permanent. In one transaction under the project's row lock:
+
+- Finds its processes: goals' `process_id`, `__project_id__`, then children, replays,
+  processes naming one in `source_process_id`, and processes sharing a `run_id` (postmortems).
+- Refuses (`ProjectBusyError`) if any is not created / complete / failed, or holds a live
+  process lock.
+- Deletes events, tasks, flows, locks and processes; task executions, runs, workflow memories
+  and postmortems by `run_id`; notes, goals and the project.
+- Keeps the ethics audit and the LLM spend ledger.
+- `DjangoStore.save_process` saves a project's process under the same row lock and will not
+  create one for a missing project, so a daemon holding a deleted queued goal cannot restore it.
+
+Not covered (copies that are not linked to the project; see #366): other goals' recalled
+history and memory, dream-cycle reports, conceptual memory or knowledge the dream cycle derives,
+bug reports about a project run, workflows written for a project goal, and logs.
 
 ## Configuration
 

@@ -33,6 +33,9 @@ class DeletionReport:
     knowledge_entries_deleted: int = 0
     profile_versions_deleted: int = 0
     profiles_deleted: int = 0
+    projects_deleted: int = 0
+    project_documents_deleted: int = 0
+    project_goals_deleted: int = 0
     errors: list[str] = field(default_factory=list)
 
     def total(self) -> int:
@@ -49,6 +52,9 @@ class DeletionReport:
             + self.knowledge_entries_deleted
             + self.profile_versions_deleted
             + self.profiles_deleted
+            + self.projects_deleted
+            + self.project_documents_deleted
+            + self.project_goals_deleted
         )
 
     def as_dict(self) -> dict:
@@ -68,6 +74,9 @@ class DeletionReport:
                 "knowledge_entries": self.knowledge_entries_deleted,
                 "profile_versions": self.profile_versions_deleted,
                 "profiles": self.profiles_deleted,
+                "projects": self.projects_deleted,
+                "project_documents": self.project_documents_deleted,
+                "project_goals": self.project_goals_deleted,
                 "grand_total": self.total(),
             },
             "errors": self.errors,
@@ -87,6 +96,7 @@ class DataDeletor:
     - ConceptualMemoryModel
     - KnowledgeEntryModel
     - ValuesProfileVersionModel / ValuesProfileModel
+    - ProjectModel, ProjectDocumentModel, ProjectGoalModel (#361)
 
     Ethics audit entries are intentionally excluded from hard delete — they are
     an append-only audit trail. Routine run rows have no user scoping.
@@ -144,6 +154,9 @@ class DataDeletor:
             KnowledgeEntryModel,
             ProcessInstanceModel,
             ProcessLockModel,
+            ProjectDocumentModel,
+            ProjectGoalModel,
+            ProjectModel,
             TaskInstanceModel,
             ValuesProfileModel,
             ValuesProfileVersionModel,
@@ -152,6 +165,18 @@ class DataDeletor:
         )
 
         with transaction.atomic():
+            # --- Projects (#361) ---
+            # First: their row locks stop project processes being saved meanwhile, and
+            # are taken in the same order (project, then process) as those saves.
+            projects = ProjectModel.objects.filter(user_id=user_id)
+            list(projects.select_for_update().values_list("id", flat=True))
+            n, _ = ProjectDocumentModel.objects.filter(user_id=user_id).delete()
+            report.project_documents_deleted += n
+            n, _ = ProjectGoalModel.objects.filter(user_id=user_id).delete()
+            report.project_goals_deleted += n
+            n, _ = projects.delete()
+            report.projects_deleted += n
+
             # --- Process engine data ---
             # Collect process IDs for this user first
             process_ids = list(

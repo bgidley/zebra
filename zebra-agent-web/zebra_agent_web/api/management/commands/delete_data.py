@@ -11,7 +11,7 @@ Soft delete (default):
 
 Hard delete (--hard):
     Permanently removes every row scoped to the user from all tables:
-    processes, tasks, FOEs, workflow runs, memories, knowledge, values profile.
+    processes, tasks, FOEs, workflow runs, memories, knowledge, values profile, projects.
     Ethics audit entries are intentionally retained (append-only audit trail).
     This operation is IRREVERSIBLE.
 """
@@ -70,7 +70,8 @@ class Command(BaseCommand):
             self.stdout.write(
                 self.style.WARNING(
                     "WARNING: Hard delete is irreversible. "
-                    "All processes, runs, memories, knowledge, and profile data will be removed."
+                    "All processes, runs, memories, knowledge, profile and project data "
+                    "will be removed."
                 )
             )
 
@@ -106,6 +107,9 @@ class Command(BaseCommand):
             self.stdout.write(f"    Knowledge entries:   {totals['knowledge_entries']}")
             self.stdout.write(f"    Profile versions:    {totals['profile_versions']}")
             self.stdout.write(f"    Profiles:            {totals['profiles']}")
+            self.stdout.write(f"    Projects:            {totals['projects']}")
+            self.stdout.write(f"    Project notes:       {totals['project_documents']}")
+            self.stdout.write(f"    Project goals:       {totals['project_goals']}")
         else:
             self.stdout.write(f"    Knowledge entries soft-deleted: {totals['knowledge_entries']}")
 

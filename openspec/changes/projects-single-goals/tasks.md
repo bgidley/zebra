@@ -13,8 +13,8 @@
 - [x] 3.1 `goal_outcome()` and `project_goal_history()`
 
 ## 4. Export and deletion (D)
-- [ ] 4.1 `delete_project()`
-- [ ] 4.2 Export and user-data deletion
+- [x] 4.1 `delete_project()`
+- [x] 4.2 Export and user-data deletion
 
 ## 5. Pages (E)
 - [x] 5.1 List, create, edit, archive, delete, notes, project page with goal form and history

@@ -9,6 +9,7 @@ The archive contains:
     memory.json     — workflow memory + conceptual memory entries
     metrics.json    — workflow run records
     knowledge.json  — personal knowledge entries
+    projects.json   — projects with their notes and goals
     workflows/      — YAML workflow files
 """
 
@@ -69,4 +70,5 @@ class Command(BaseCommand):
             knowledge_store=agent_engine.get_knowledge(),
             process_store=engine.get_store(),
             workflow_library=agent_engine.get_library(),
+            project_store=agent_engine.get_projects(),
         )

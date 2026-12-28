@@ -38,6 +38,7 @@ from zebra_agent.storage.interfaces import ProjectStore
 
 from zebra_agent_web.api.models import ProjectDocumentModel, ProjectGoalModel, ProjectModel
 from zebra_agent_web.locking import first_for_update
+from zebra_agent_web.project_deletion import delete_project_data
 
 logger = logging.getLogger(__name__)
 
@@ -297,7 +298,11 @@ class DjangoProjectStore(ProjectStore):
         rows = ProjectGoalModel.objects.filter(run_id=run_id, user_id=user_id)
         return rows.values_list("project_id", flat=True).first()
 
-    async def delete_project(self, user_id: int, project_id: str) -> dict[str, int]:
-        # Agent D (#361, task 4.1) implements this: it also has to remove the project's
-        # processes, runs, memories and postmortems. Start with _lock_owned().
-        raise NotImplementedError("DjangoProjectStore.delete_project is not implemented yet")
+    @sync_to_async(thread_sensitive=False)
+    def delete_project(self, user_id: int, project_id: str) -> dict[str, int]:
+        require_user(user_id)
+        with transaction.atomic():
+            _lock_owned(user_id, project_id)
+            counts = delete_project_data(user_id, project_id)
+        logger.info("Deleted project %s of user %s: %s", project_id, user_id, counts)
+        return counts

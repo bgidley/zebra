@@ -34,7 +34,7 @@ def store(request) -> ProjectStore:
 
 
 #: Every method, called for user ``u`` on Alice's project ``p``, note ``d`` and run ``run-1``.
-#: delete_project is covered on its own: the Django version is a separate task (4.1).
+#: delete_project is covered on its own, in test_project_deletion.py.
 PROJECT_CALLS = {
     "get_project": lambda s, u, p, d: s.get_project(u, p),
     "update_project": lambda s, u, p, d: s.update_project(u, p, name="Taken"),
@@ -118,8 +118,6 @@ async def test_a_note_is_only_reachable_through_its_own_project(store):
 async def test_a_none_user_is_refused_even_with_a_current_user(store, name):
     a = await _alices(store)
     before = await _snapshot(store, ALICE)
-    if name == "delete_project" and isinstance(store, DjangoProjectStore):
-        pytest.skip("DjangoProjectStore.delete_project comes with task 4.1")
 
     token = _current_user_id_var.set(ALICE)
     try:
