@@ -10,7 +10,7 @@
 - [ ] 2.5 Project goals skip conceptual memory and learned knowledge
 
 ## 3. Outcome and history (C)
-- [ ] 3.1 `goal_outcome()` and `project_goal_history()`
+- [x] 3.1 `goal_outcome()` and `project_goal_history()`
 
 ## 4. Export and deletion (D)
 - [ ] 4.1 `delete_project()`
