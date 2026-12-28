@@ -34,7 +34,7 @@ project_for_run(user_id, run_id) -> str | None
 delete_project(user_id, project_id) -> dict[str, int]             # counts; owned by the deletion work
 ```
 Caps, enforced in the store with `ProjectLimitError(ValueError)`: name 200, topic 2,000, instructions
-8,000, all notes together 20,000 characters.
+8,000, note title 200, all notes together 20,000 characters, titles included.
 
 ### Process properties
 - `__project_id__`: set on the root process; copied by `copy_user_properties()`.
@@ -43,7 +43,7 @@ Caps, enforced in the store with `ProjectLimitError(ValueError)`: name 200, topi
 
 ### Control flow
 1. `queue_goal(..., project_id=None)` and `process_goal(..., project_id=None)`: `record_goal()` first
-   (checks ownership), then create the process with `__project_id__`, then `set_goal_process()`.
+   (checks ownership), then create the process with `__project_id__`, then `set_goal_process()`; if the project was deleted in between, delete the new process and fail.
    `QueueGoalAction` does the same when its process has a project.
 2. New action `load_project_context`, first task of the main loop (v20), so it runs before the ethics input
    gate. It re-checks ownership with `__user_id__`. No project: no-op. Project gone or store missing while
@@ -57,7 +57,10 @@ Caps, enforced in the store with `ProjectLimitError(ValueError)`: name 200, topi
 ### Goal outcome (`zebra_agent/goal_outcome.py`)
 `goal_outcome(process, run=None, waiting=False) -> GoalOutcome(status, error)`, status one of `queued`,
 `running`, `waiting`, `succeeded`, `failed`, `rejected`. `ethics_rejection` wins over `COMPLETE`. A missing
-process falls back to the run record. `project_goal_history(...)` builds the page's rows.
+process falls back to the run record.
+`async project_goal_history(projects, metrics, engine, user_id, project_id, limit=50) -> list[ProjectGoalRow]`
+builds the page's rows, newest first: frozen dataclass `ProjectGoalRow(run_id, process_id, goal, created_at,
+status, error, workflow_name)`. It lives in the same module.
 
 ### Deletion
 `delete_project()` refuses (`ProjectBusyError`) while a goal is executing or waiting. Queued goals are deleted. In one
@@ -67,7 +70,14 @@ the runs, workflow memories and postmortems by `run_id`, then the project rows. 
 for user deletion; the confirmation says so. LLM spend rows hold no text and are kept.
 
 ### Pages
-`zebra_agent_web/api/project_views.py`, templates `pages/project_*.html`. No nav link.
+`zebra_agent_web/api/project_views.py`, templates `pages/project_*.html`. No nav link. The project's goal
+form posts to the existing `run_goal_execute` / `run_goal_queue` views with a `project_id` field, so there is
+one submission path. Those answer 404 for a missing or foreign project and 409 for an archived one, before
+starting anything.
+
+URL names: `project_list` (`/projects/`), `project_create`, `project_detail` (`/projects/<project_id>/`),
+`project_edit`, `project_archive` (POST `archived=1|0`), `project_delete`, `project_note_add`,
+`project_note_edit`, `project_note_delete`.
 
 ## Risks / Trade-offs
 - Until #366, project runs are still recalled by other goals through workflow memory and history. Hence no
