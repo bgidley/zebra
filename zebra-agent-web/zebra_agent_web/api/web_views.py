@@ -595,6 +595,27 @@ async def _run_chain(metrics, run: WorkflowRun) -> list[dict[str, Any]]:
     ]
 
 
+async def _goal_project(
+    request, project_id: str | None, previous_run_id: str | None
+) -> tuple[str | None, HttpResponse | None]:
+    """The project a submitted goal runs in, or the response refusing it (#361)."""
+    from zebra_agent_web.api.goals import PROJECT_REFUSALS, goal_project
+
+    user_id = request.user.id if request.user.is_authenticated else None
+    try:
+        projects = agent_engine.get_projects()
+        return await goal_project(projects, user_id, project_id, previous_run_id), None
+    except PROJECT_REFUSALS as e:
+        return None, _project_refusal(e)
+
+
+def _project_refusal(error: Exception) -> HttpResponse:
+    """404 for a project that is not the user's, 409 for one that takes no goals (#361)."""
+    from zebra_agent_web.api.goals import project_refusal_status
+
+    return HttpResponse(escape(str(error)), status=project_refusal_status(error))
+
+
 def _queued_html(process_id: str, priority: int, deadline: str | None) -> str:
     """Success partial shown after a goal is queued for the daemon.
 
@@ -693,7 +714,13 @@ async def run_goal_execute(request):
 
     user_id = request.user.id if request.user.is_authenticated else None
 
-    previous_run_context = await _previous_run_context(request.POST.get("previous_run_id"))
+    previous_run_id = request.POST.get("previous_run_id")
+    previous_run_context = await _previous_run_context(previous_run_id)
+    project_id, refused = await _goal_project(
+        request, request.POST.get("project_id"), previous_run_id
+    )
+    if refused:
+        return refused
 
     from zebra_agent_web.api.identity import goal_identity
 
@@ -706,6 +733,7 @@ async def run_goal_execute(request):
             user_id=user_id,
             identity=await goal_identity(),
             previous_run_context=previous_run_context,
+            project_id=project_id,
         )
     )
     _active_tasks[run_id] = task
@@ -742,6 +770,9 @@ async def run_continue(request, run_id):
     if not comment:
         return HttpResponse("A comment on where it got to is required", status=400)
     goal = previous_run.goal
+    project_id, refused = await _goal_project(request, None, run_id)
+    if refused:
+        return refused
 
     model_name = request.POST.get("model", "").strip() or None
     user_id = request.user.id if request.user.is_authenticated else None
@@ -756,7 +787,7 @@ async def run_continue(request, run_id):
         except (TypeError, ValueError):
             priority = 3
 
-        from zebra_agent_web.api.goals import queue_goal
+        from zebra_agent_web.api.goals import PROJECT_REFUSALS, queue_goal
 
         try:
             process = await queue_goal(
@@ -767,7 +798,10 @@ async def run_continue(request, run_id):
                 identity=identity,
                 previous_run_context=previous_run_context,
                 continuation_comment=comment,
+                project_id=project_id,
             )
+        except PROJECT_REFUSALS as e:
+            return _project_refusal(e)
         except Exception:
             logger.exception("Failed to queue continuation of run %s", run_id)
             return HttpResponse("Failed to queue continuation; see the server log", status=500)
@@ -785,6 +819,7 @@ async def run_continue(request, run_id):
             identity=identity,
             previous_run_context=previous_run_context,
             continuation_comment=comment,
+            project_id=project_id,
         )
     )
     _active_tasks[new_run_id] = task
@@ -879,9 +914,15 @@ async def run_goal_queue(request):
     if deadline:
         deadline = deadline.replace("T", "T") + ":00Z" if "Z" not in deadline else deadline
 
-    previous_run_context = await _previous_run_context(request.POST.get("previous_run_id"))
+    previous_run_id = request.POST.get("previous_run_id")
+    previous_run_context = await _previous_run_context(previous_run_id)
+    project_id, refused = await _goal_project(
+        request, request.POST.get("project_id"), previous_run_id
+    )
+    if refused:
+        return refused
 
-    from zebra_agent_web.api.goals import queue_goal
+    from zebra_agent_web.api.goals import PROJECT_REFUSALS, queue_goal
     from zebra_agent_web.api.identity import goal_identity
 
     try:
@@ -893,7 +934,10 @@ async def run_goal_queue(request):
             user_id=request.user.id if request.user.is_authenticated else None,
             identity=await goal_identity(),
             previous_run_context=previous_run_context,
+            project_id=project_id,
         )
+    except PROJECT_REFUSALS as e:
+        return _project_refusal(e)
     except ValueError:
         logger.exception("Cannot load Agent Main Loop workflow")
         return HttpResponse("Cannot load Agent Main Loop workflow", status=500)
@@ -912,6 +956,7 @@ async def _execute_goal_background(
     identity: dict | None = None,
     previous_run_context: dict | None = None,
     continuation_comment: str | None = None,
+    project_id: str | None = None,
 ) -> None:
     """Execute goal in background, sending progress via WebSocket channel layer.
 
@@ -947,6 +992,7 @@ async def _execute_goal_background(
             identity=identity,
             previous_run_context=previous_run_context,
             continuation_comment=continuation_comment,
+            project_id=project_id,
         )
 
         # Send completion event. A goal parked on a human task already emitted

@@ -37,6 +37,7 @@ This file provides coding agent guidelines specific to the `zebra-agent-web` pac
 | `zebra_agent_web/api/serializers.py` | DRF serializers |
 | `zebra_agent_web/api/urls.py` | API URL routing |
 | `zebra_agent_web/api/engine.py` | Engine integration |
+| `zebra_agent_web/api/goals.py` | `queue_goal()` (daemon queue; `project_id=`, #361) and `goal_project(projects, user_id, project_id, previous_run_id)`: the project a submitted goal runs in, checked before anything starts; a continued or follow-up run stays in its project. `PROJECT_REFUSALS` / `project_refusal_status()`: 404 missing or foreign, 409 archived or a different project from the previous run |
 | `zebra_agent_web/api/agent_engine.py` | Agent engine wrapper (creates BudgetManager + injection); `install_builtin_workflows()` copies new/upgraded built-ins and keeps old versions' stored definitions for processes pinned to them (#219) |
 | `zebra_agent_web/api/daemon.py` | Shared daemon loop (`run_daemon_loop()`; with a builder spool each tick runs `BuilderWatcher`, `make_builder_watcher()`, #98); `queue_routine_goal()` / `resolve_routine_user()` queue scheduled routine goals as `run_as` or the owner (first active superuser, else earliest-created active user) (F155) |
 | `fixtures/routines/*.yaml` | Built-in routines: `goal_queue_tick`, `dream_cycle`, `compact_memory`, `daily_news_reading` (F155) |
@@ -628,8 +629,8 @@ POST /api/tasks/<task_id>/complete/
 |-----|------|---------|
 | `/` | `dashboard` | Main dashboard (Needs-you strip: first 5 inbox items; running activities panel, budget status card) |
 | `/run/` | `run_goal_form` | Goal input form (includes priority/deadline/queue options) |
-| `/run/execute/` | `run_goal_execute` | Start goal execution |
-| `/run/queue/` | `run_goal_queue` | Queue goal for deferred daemon execution |
+| `/run/execute/` | `run_goal_execute` | Start goal execution; optional `project_id` (#361) |
+| `/run/queue/` | `run_goal_queue` | Queue goal for deferred daemon execution; optional `project_id` (#361) |
 | `/runs/` | `recent_runs` | Legacy: redirects to `/activity/?show_completed=true` |
 | `/runs/in-progress/` | `in_progress_runs` | Legacy: redirects to `/activity/` |
 | `/runs/<id>/` | `run_detail` | Run details with diagram (includes cost column) |

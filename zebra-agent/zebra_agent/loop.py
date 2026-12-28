@@ -21,6 +21,7 @@ from typing import Any
 
 from zebra.core.engine import WorkflowEngine
 from zebra.core.models import ProcessState, TaskState
+from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.compute.sandbox import describe_contract
 from zebra_tasks.launch import create_library_process
 
@@ -28,6 +29,7 @@ from zebra_agent.human_tasks import find_pending_human_task
 from zebra_agent.library import WorkflowLibrary, list_goal_workflows
 from zebra_agent.metrics import record_run_totals
 from zebra_agent.postmortem import LOW_RATING_MAX, postmortem_failed_goal, start_postmortem
+from zebra_agent.project_goals import PROJECT_STORE_KEY, create_goal_process
 from zebra_agent.storage.interfaces import (
     MemoryStore,
     MetricsStore,
@@ -136,6 +138,7 @@ class AgentLoop:
         previous_run_context: dict | None = None,
         continuation_comment: str | None = None,
         identity: dict | None = None,
+        project_id: str | None = None,
     ) -> AgentResult:
         """
         Process a user goal through the agent loop workflow.
@@ -167,12 +170,16 @@ class AgentLoop:
                 ``user_identity_id``, stored as ``__user_display_name__`` /
                 ``__user_identity_id__`` (same keys the web ``queue_goal``
                 helper writes).
+            project_id: Optional project the goal runs in (#361); needs *user_id*.
 
         Returns:
             AgentResult with output, success status, tokens used, etc.
 
         Raises:
-            ValueError: If the "Agent Main Loop" workflow is not found
+            ValueError: If the "Agent Main Loop" workflow is not found, or *project_id*
+                is given without a user or a project store
+            ProjectNotFoundError: If the project is missing or someone else's
+            ProjectArchivedError: If the project is archived
         """
         run_id = run_id or str(uuid.uuid4())
 
@@ -201,6 +208,8 @@ class AgentLoop:
         if identity is not None:
             properties["__user_display_name__"] = identity.get("user_display_name", "")
             properties["__user_identity_id__"] = identity.get("user_identity_id", "")
+        if project_id is not None:
+            properties[PROJECT_ID_KEY] = project_id
         if previous_run_context:
             properties["previous_run_context"] = previous_run_context
             if continuation_comment:
@@ -245,8 +254,12 @@ class AgentLoop:
             Dict with execution_result and metadata from process properties.
         """
         # Create and run the main loop workflow, through the launch choke point (#245)
-        process = await create_library_process(
-            self.engine, definition, entry="agent_loop", properties=properties
+        process = await create_goal_process(
+            self.engine,
+            properties,
+            lambda: create_library_process(
+                self.engine, definition, entry="agent_loop", properties=properties
+            ),
         )
         # start_process runs auto tasks inline, so bound it here; a slow chain is
         # failed at the deadline and surfaces through the FAILED branch below (#142).
@@ -362,6 +375,13 @@ class AgentLoop:
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
 
+    async def _project_of(self, run_id: str, user_id: int | None) -> str | None:
+        """The project a run belongs to (#361), or None."""
+        projects = self.engine.extras.get(PROJECT_STORE_KEY)
+        if projects is None or user_id is None:
+            return None
+        return await projects.project_for_run(user_id, run_id)
+
     async def _low_rating_postmortem(self, run_id: str, rating: int) -> None:
         """Write a ``low_rating`` postmortem for a run, with the user's feedback."""
         try:
@@ -369,6 +389,7 @@ class AgentLoop:
             if run is None or await self.memory.get_postmortem_by_run_id(run_id) is not None:
                 return
             memory_entry = await self.memory.get_workflow_memory_by_run_id(run_id)
+            project_id = await self._project_of(run_id, run.user_id)
         except Exception as e:  # noqa: BLE001 - advisory
             logger.warning("Low-rating postmortem for %s skipped: %s", run_id, e)
             return
@@ -384,6 +405,7 @@ class AgentLoop:
             user_feedback=memory_entry.user_feedback if memory_entry else "",
             source_properties={
                 "__user_id__": run.user_id,
+                PROJECT_ID_KEY: project_id,
             },
         )
 
@@ -391,7 +413,8 @@ class AgentLoop:
         """Record user feedback on the workflow memory entry for a run.
 
         After persisting the feedback, triggers an async conceptual memory
-        refresh so the index immediately reflects the user's correction.
+        refresh so the index immediately reflects the user's correction. Runs in a
+        project are left out of that index (#361).
 
         Returns True if a matching memory entry was found and updated.
         """
@@ -399,6 +422,10 @@ class AgentLoop:
             return False
         found = await self.memory.update_user_feedback(run_id, feedback)
         if found:
+            run = await self.metrics.get_run(run_id)
+            if run is not None and await self._project_of(run_id, run.user_id) is not None:
+                logger.info("Run %s is in a project: conceptual memory not refreshed", run_id)
+                return found
             entry = await self.memory.get_workflow_memory_by_run_id(run_id)
             if entry is not None:
                 asyncio.create_task(self._refresh_conceptual_memory(entry, feedback))

@@ -7,6 +7,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import with_previous_run
+from zebra_tasks.agent.project_context import with_project_context
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -403,8 +404,9 @@ class EthicsGateAction(TaskAction):
 
         # Build user prompt based on check type. A follow-up goal (F116) is judged
         # together with the previous run it builds on; the audit record keeps the
-        # plain goal.
-        prompt_goal = with_previous_run(goal, context.process.properties)
+        # plain goal. A project goal (#361) is judged with its project's texts.
+        props = context.process.properties
+        prompt_goal = with_project_context(with_previous_run(goal, props), props)
         if check_type == "plan_review":
             user_prompt = PLAN_REVIEW_PROMPT.format(
                 goal=prompt_goal, plan_context=await _describe_plan(plan_context, context)

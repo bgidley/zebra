@@ -57,6 +57,7 @@ directory_list = "zebra_tasks.filesystem.info:DirectoryListAction"
 # Compute
 python_exec = "zebra_tasks.compute.python_exec:PythonExecAction"
 # Agent - Core loop actions
+load_project_context = "zebra_tasks.agent.project_context:LoadProjectContextAction"
 consult_memory = "zebra_tasks.agent.consult_memory:ConsultMemoryAction"
 consult_knowledge = "zebra_tasks.agent.consult_knowledge:ConsultKnowledgeAction"
 get_workflow_history = "zebra_tasks.agent.history:GetWorkflowHistoryAction"

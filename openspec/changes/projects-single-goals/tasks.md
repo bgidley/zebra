@@ -3,11 +3,11 @@
 - [x] 1.2 Models, migration 0040, `DjangoProjectStore`, `__project_store__` in extras, tests
 
 ## 2. Goal path (B)
-- [ ] 2.1 `project_id` in `queue_goal()`, `process_goal()` and `QueueGoalAction`; child processes
-- [ ] 2.2 `load_project_context` action and main loop v20
-- [ ] 2.3 `with_project_context()` in the ethics gate, selector, creators and executed workflow
-- [ ] 2.4 Continue and follow-up runs stay in the project (web and API)
-- [ ] 2.5 Project goals skip conceptual memory and learned knowledge
+- [x] 2.1 `project_id` in `queue_goal()`, `process_goal()` and `QueueGoalAction`; child processes
+- [x] 2.2 `load_project_context` action and main loop v20
+- [x] 2.3 `with_project_context()` in the ethics gate, selector, creators and executed workflow
+- [x] 2.4 Continue and follow-up runs stay in the project (web and API)
+- [x] 2.5 Project goals skip conceptual memory and learned knowledge
 
 ## 3. Outcome and history (C)
 - [ ] 3.1 `goal_outcome()` and `project_goal_history()`

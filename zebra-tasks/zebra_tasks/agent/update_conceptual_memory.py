@@ -7,6 +7,7 @@ from datetime import UTC
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -37,6 +38,8 @@ class UpdateConceptualMemoryAction(TaskAction):
     Output:
         - updated: bool — whether update succeeded
         - concept: the concept label that was updated/created
+        - skipped: "project" for a goal in a project (#361): the shared index cannot tell
+          which project an entry came from, so deleting the project could not remove it
 
     Example workflow usage:
         ```yaml
@@ -94,6 +97,12 @@ class UpdateConceptualMemoryAction(TaskAction):
             description="Concept label that was updated/created",
             required=False,
         ),
+        ParameterDef(
+            name="skipped",
+            type="string",
+            description="'project' when skipped because the goal runs in a project",
+            required=False,
+        ),
     ]
 
     SYSTEM_PROMPT = (
@@ -141,6 +150,12 @@ class UpdateConceptualMemoryAction(TaskAction):
         output_key = task.properties.get("output_key", "conceptual_memory_update")
 
         result = {"updated": False, "concept": None}
+
+        if context.process.properties.get(PROJECT_ID_KEY) is not None:
+            logger.info("UpdateConceptualMemoryAction: goal runs in a project — skipping")
+            result["skipped"] = "project"
+            context.set_process_property(output_key, result)
+            return TaskResult.ok(output=result)
 
         if not workflow_name or not goal:
             logger.info("UpdateConceptualMemoryAction: missing workflow_name or goal — skipping")

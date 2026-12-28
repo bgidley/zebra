@@ -10,6 +10,7 @@ from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import with_previous_run
 from zebra_tasks.agent.leak_guard import LeakGuard, apply_guard
+from zebra_tasks.agent.project_context import with_project_context
 from zebra_tasks.llm.base import LLMResponse, Message
 from zebra_tasks.llm.client import get_llm
 
@@ -90,8 +91,9 @@ async def generate_workflow(
 def goal_exposure(goal: str, goal_text: str) -> tuple[list[str], list[str]]:
     """Split a writer's goal prompt into leak-guard (run_texts, goal_texts) (#237).
 
-    ``goal_text`` is ``with_previous_run(goal, ...)``: anything after the goal is the
-    previous run's context (comment, outputs, earlier goals), which is run content.
+    ``goal_text`` is the goal after ``with_previous_run()`` and ``with_project_context()``:
+    anything after the goal is the previous run's context (comment, outputs, earlier goals)
+    or the project's texts (#361), which are run content.
     """
     previous = goal_text[len(goal) :] if goal_text.startswith(goal) else goal_text
     return ([previous] if previous.strip() else []), [goal]
@@ -533,8 +535,9 @@ Return ONLY valid YAML, no explanations or markdown code blocks."""
         if callback:
             await callback("creating_workflow", {"suggested_name": suggested_name})
 
-        # Build prompt (F116: include previous run context for follow-up goals)
-        goal_text = with_previous_run(goal, context.process.properties)
+        # Build prompt (F116: previous run context for follow-up goals; #361: project)
+        props = context.process.properties
+        goal_text = with_project_context(with_previous_run(goal, props), props)
         prompt = f"Create a workflow for this goal: {goal_text}\n"
 
         if suggested_name:
