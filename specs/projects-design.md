@@ -43,7 +43,9 @@ only, written when the goal starts), `__plain_goal__` (child: the goal without p
    process trees, postmortem processes, replays, runs, workflow memories and postmortems, and refuses while any
    of them is running or waiting. `DjangoStore.save_process` takes the same lock for project processes, so the
    daemon cannot write a deleted goal back, and the engine discards a step's result once its process is gone.
-   A `run_id` that a process merely carries is never followed: a workflow can be given any run's id.
+   A stopped goal's step may still write a memory, so a process lock blocks deletion until the engine removes
+   it or, after a crash, until it is older than the goal timeout. Workflow YAML cannot set `__project_id__` or
+   `__tool_run_id__` on a child; they are only inherited. A `run_id` that a process merely carries is never followed: a workflow can be given any run's id.
 
 Deletion keeps, and the confirmation page names: workflows written for the project's goals, the ethics audit,
 bug reports, dream cycle reports, and other goals that recalled the project's runs.

@@ -731,3 +731,29 @@ tasks:
 
         assert mock_context.engine.start_timeouts == {"proc_0": 0.1}
         assert result.suspend_children == ["proc_0"]
+
+
+@pytest.mark.parametrize("action", [SubworkflowAction, ParallelSubworkflowsAction])
+@pytest.mark.parametrize("parent", [{}, {"__project_id__": "mine"}])
+async def test_workflow_properties_cannot_set_what_project_deletion_follows(
+    action, parent, mock_context, mock_task
+):
+    """A child's project and tool run are inherited, never named by the workflow (#361)."""
+    workflow = {
+        "id": "child",
+        "name": "Child",
+        "first_task_id": "t",
+        "tasks": {"t": {"id": "t", "name": "T", "auto": False}},
+        "routings": [],
+    }
+    given = {"__project_id__": "other", "__tool_run_id__": "a-run", "topic": "x"}
+    config = {"workflow": workflow, "properties": given, "key": "k"}
+    mock_context.process.properties.update(parent)
+    mock_task.properties = {**config, "workflows": [config]}
+    await action().run(mock_task, mock_context)
+
+    [child] = mock_context.engine.created_processes
+    properties = child.properties
+    assert properties["topic"] == "x"
+    assert "__tool_run_id__" not in properties
+    assert properties.get("__project_id__") == parent.get("__project_id__")

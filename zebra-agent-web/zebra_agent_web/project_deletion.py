@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
+from datetime import timedelta
 from typing import Any
 
+from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 from zebra.core.models import ProcessState
+from zebra_agent.loop import DEFAULT_GOAL_TIMEOUT
 from zebra_agent.projects import ProjectBusyError
 from zebra_tasks.agent.user_context import TOOL_RUN_ID_KEY
 
@@ -50,6 +53,10 @@ _IDLE_STATES = frozenset(
 _BUSY = (
     "A goal in this project is still running or waiting for you. "
     "Finish or stop it, then delete the project."
+)
+_STOPPING = (
+    "A step of a stopped goal in this project may still be finishing. "
+    "Try again in a few minutes, then delete the project."
 )
 
 
@@ -114,12 +121,15 @@ def _lock_processes(user_id: int, project_id: str) -> tuple[dict[str, str], set[
 def _refuse_if_busy(states: dict[str, str]) -> None:
     if any(state not in _IDLE_STATES for state in states.values()):
         raise ProjectBusyError(_BUSY)
-    # A held process lock means the engine is still driving it, whatever its state says.
+    # The engine removes its lock when it is done with a process, whatever the state says. It
+    # takes the lock for 30 seconds and never renews it, so an expired one can still belong to
+    # a step that will write a memory or postmortem. No goal outlives the goal timeout, so a
+    # lock older than that was left by a crash.
+    timeout = getattr(settings, "ZEBRA_AGENT_SETTINGS", {}).get("GOAL_TIMEOUT_SECONDS")
+    abandoned = timezone.now() - timedelta(seconds=timeout or DEFAULT_GOAL_TIMEOUT)
     for batch in _batches(states):
-        if ProcessLockModel.objects.filter(
-            process_id__in=batch, expires_at__gt=timezone.now()
-        ).exists():
-            raise ProjectBusyError(_BUSY)
+        if ProcessLockModel.objects.filter(process_id__in=batch, expires_at__gt=abandoned).exists():
+            raise ProjectBusyError(_STOPPING)
 
 
 def delete_project_data(user_id: int, project_id: str) -> dict[str, int]:

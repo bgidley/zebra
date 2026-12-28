@@ -16,6 +16,9 @@ PLAIN_GOAL_KEY = "__plain_goal__"
 #: The run an ``llm_agent`` tool call created for its child process (#361).
 TOOL_RUN_ID_KEY = "__tool_run_id__"
 
+#: What project deletion follows; a workflow's own properties can never set these (#361).
+RESERVED_CHILD_KEYS = frozenset({PROJECT_ID_KEY, TOOL_RUN_ID_KEY})
+
 USER_PROPERTY_KEYS = (
     "__user_id__",
     "__user_display_name__",

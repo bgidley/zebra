@@ -143,7 +143,7 @@ def _engine_rows(pid: str, marker: str, user_id=ALICE) -> None:
         error=marker,
     )
     ProcessLockModel.objects.create(
-        process_id=pid, owner=marker, expires_at=now - timedelta(minutes=5)
+        process_id=pid, owner=marker, expires_at=now - timedelta(hours=1)
     )
 
 
@@ -390,7 +390,7 @@ async def test_a_replay_of_a_project_goal_belongs_to_the_project(store):
 
 
 async def test_a_step_finishing_after_the_deletion_writes_nothing_back(store):
-    """A cancelled goal's long call returns once its lock has lapsed and the project is gone."""
+    """A cancelled goal's call returns after its project, which looked abandoned, is gone."""
     started, release = asyncio.Event(), asyncio.Event()
 
     class Slow(TaskAction):
@@ -415,7 +415,7 @@ async def test_a_step_finishing_after_the_deletion_writes_nothing_back(store):
     run = asyncio.create_task(engine.start_process(process.id))
     await started.wait()
     await engine.fail_process(process.id, "Cancelled")
-    ProcessLockModel.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+    ProcessLockModel.objects.update(expires_at=timezone.now() - timedelta(hours=1))
     await store.delete_project(ALICE, project.id)
 
     release.set()
@@ -423,6 +423,49 @@ async def test_a_step_finishing_after_the_deletion_writes_nothing_back(store):
 
     assert _models_with("ZZMARKER-queued") == set()
     assert not TaskInstanceModel.objects.filter(process_id=process.id).exists()
+
+
+async def test_a_cancelled_goal_blocks_deletion_until_its_step_has_returned(store):
+    """The step writes a memory itself, so discarding its result afterwards is too late."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Remembers(TaskAction):
+        async def run(self, task, context):
+            started.set()
+            await release.wait()
+            _run_rows(context.get_process_property("run_id"), "ZZMARKER-late")
+            return TaskResult.ok()
+
+    engine = _engine(store)
+    engine.actions.register_action("remembers", Remembers)
+    definition = ProcessDefinition(
+        id="late-def",
+        name="Late",
+        first_task_id="late",
+        tasks={"late": TaskDefinition(id="late", name="Late", action="remembers")},
+        routings=[],
+    )
+    project = await store.create_project(ALICE, "ZZMARKER-late")
+    run_id = _id()
+    await store.record_goal(ALICE, project.id, "ZZMARKER-late", run_id)
+    process = await engine.create_process(
+        definition,
+        properties={"__project_id__": project.id, "__user_id__": ALICE, "run_id": run_id},
+    )
+    run = asyncio.create_task(engine.start_process(process.id))
+    await started.wait()
+    await engine.fail_process(process.id, "Cancelled")
+    # The engine never renews its 30 second lock, so a longer step outlives it.
+    ProcessLockModel.objects.update(expires_at=timezone.now() - timedelta(minutes=5))
+    with pytest.raises(ProjectBusyError, match="stopped goal"):
+        await store.delete_project(ALICE, project.id)
+
+    release.set()
+    await asyncio.gather(run, return_exceptions=True)
+    assert "WorkflowMemoryModel" in _models_with("ZZMARKER-late")
+    await store.delete_project(ALICE, project.id)
+
+    assert _models_with("ZZMARKER-late") == set()
 
 
 async def test_a_process_that_was_never_linked_is_found_by_its_property(store):
