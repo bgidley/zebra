@@ -7,6 +7,8 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import with_previous_run
+from zebra_tasks.agent.project_context import with_project_context
+from zebra_tasks.agent.user_context import plain_goal
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -270,7 +272,10 @@ async def _write_audit(
     check_type: str,
     user_id: int | None,
 ) -> None:
-    """Best-effort write to the ethics audit store; errors are logged, never raised."""
+    """Best-effort write to the ethics audit store; errors are logged, never raised.
+
+    The audit is never deleted, so it keeps the plain goal, without project text (#361).
+    """
     audit_store = context.extras.get("__ethics_audit_store__")
     if audit_store is None:
         logger.warning("Ethics gate: __ethics_audit_store__ not available — audit entry skipped")
@@ -280,7 +285,7 @@ async def _write_audit(
 
         entry = EthicsAuditEntry(
             process_id=process_id,
-            goal=goal[:_MAX_GOAL_LEN],
+            goal=plain_goal(goal, context.process.properties)[:_MAX_GOAL_LEN],
             approved=approved,
             overall_reasoning=overall_reasoning,
             check_type=check_type,
@@ -403,8 +408,9 @@ class EthicsGateAction(TaskAction):
 
         # Build user prompt based on check type. A follow-up goal (F116) is judged
         # together with the previous run it builds on; the audit record keeps the
-        # plain goal.
-        prompt_goal = with_previous_run(goal, context.process.properties)
+        # plain goal. A project goal (#361) is judged with its project's texts.
+        props = context.process.properties
+        prompt_goal = with_project_context(with_previous_run(goal, props), props)
         if check_type == "plan_review":
             user_prompt = PLAN_REVIEW_PROMPT.format(
                 goal=prompt_goal, plan_context=await _describe_plan(plan_context, context)
@@ -422,7 +428,11 @@ class EthicsGateAction(TaskAction):
         except Exception as e:
             return TaskResult.fail(f"Failed to get LLM provider for ethics gate: {e}")
 
-        logger.info("Ethics %s evaluation for goal: %s...", check_type, goal[:100])
+        logger.info(
+            "Ethics %s evaluation for goal: %s...",
+            check_type,
+            plain_goal(goal, context.process.properties)[:100],
+        )
 
         try:
             response = await provider.complete(

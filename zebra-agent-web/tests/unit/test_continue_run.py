@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.template.loader import render_to_string
 from django.test import RequestFactory
 from rest_framework.test import APIClient
+from zebra_agent.storage import InMemoryProjectStore
 from zebra_agent_web.api import web_views
 from zebra_agent_web.api.models import TaskExecutionModel, WorkflowRunModel
 from zebra_agent_web.metrics_store import DjangoMetricsStore
@@ -77,6 +78,7 @@ def fake_agent_engine():
     fake = MagicMock()
     fake.ensure_initialized = AsyncMock()
     fake.get_metrics.return_value = DjangoMetricsStore()
+    fake.get_projects.return_value = InMemoryProjectStore()
     with patch.object(web_views, "agent_engine", fake):
         yield fake
 
@@ -262,6 +264,7 @@ def test_api_continue_queues_and_returns_202(user_a):
     fake = MagicMock()
     fake.ensure_initialized = AsyncMock()
     fake.get_metrics.return_value = DjangoMetricsStore()
+    fake.get_projects.return_value = InMemoryProjectStore()
     client = APIClient()
     client.force_authenticate(user=user_a)
 

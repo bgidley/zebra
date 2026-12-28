@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}Projects - Zebra Agent{% endblock %}
+{% block page_title %}Projects{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-6">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0">
+            <h1 class="text-xl font-semibold text-ink">Projects</h1>
+            <p class="mt-1 text-muted">Set a topic and instructions once, keep notes with them, and run goals inside the project.</p>
+        </div>
+        <a href="{% url 'project_create' %}" class="btn btn-primary">New project</a>
+    </div>
+
+    <p class="text-sm text-faint">Memory and history are not yet separated between projects. Goals outside a project may still recall what was done inside one.</p>
+
+    {% if deleted %}
+    <p role="status" class="rounded-md border border-ok/40 bg-ok/15 px-4 py-3 text-sm text-ink">Project deleted.</p>
+    {% endif %}
+
+    {% if projects %}
+    <ul class="panel divide-y divide-line">
+        {% for project in projects %}
+        {% include "partials/project_row.html" %}
+        {% endfor %}
+    </ul>
+    {% else %}
+    <div class="panel px-5 py-10 text-center">
+        <p class="text-ink">{% if archived_count %}No active projects.{% else %}No projects yet.{% endif %}</p>
+        <p class="mx-auto mt-1 max-w-md text-sm text-muted">A project is for work you come back to, such as planning a trip or writing a report. Zebra reads its topic, instructions and notes each time you run a goal there.</p>
+    </div>
+    {% endif %}
+
+    {% if archived_count %}
+    {% if show_archived %}
+    <section aria-labelledby="archived-heading" class="space-y-2">
+        <div class="flex items-center justify-between gap-3">
+            <h2 id="archived-heading" class="font-medium text-ink">Archived</h2>
+            <a href="{% url 'project_list' %}" class="btn btn-quiet btn-sm">Hide archived</a>
+        </div>
+        <ul class="panel divide-y divide-line">
+            {% for project in archived %}
+            {% include "partials/project_row.html" %}
+            {% endfor %}
+        </ul>
+    </section>
+    {% else %}
+    <a href="?archived=1" class="btn btn-quiet btn-sm">Show archived ({{ archived_count }})</a>
+    {% endif %}
+    {% endif %}
+</div>
+{% endblock %}

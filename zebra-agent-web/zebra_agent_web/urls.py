@@ -13,6 +13,7 @@ from django.urls import include, path
 from zebra_agent_web.api import (
     commons_views,
     onboarding_wizard_views,
+    project_views,
     web_views,
 )
 
@@ -154,6 +155,36 @@ urlpatterns = [
         "trust/suggestions/<str:suggestion_id>/resolve/",
         web_views.trust_suggestion_resolve_form,
         name="trust_suggestion_resolve_form",
+    ),
+    # Projects (#361). No nav link until projects are isolated from each other (#366).
+    path("projects/", project_views.project_list, name="project_list"),
+    path("projects/new/", project_views.project_create, name="project_create"),
+    path("projects/<uuid:project_id>/", project_views.project_detail, name="project_detail"),
+    path("projects/<uuid:project_id>/edit/", project_views.project_edit, name="project_edit"),
+    path(
+        "projects/<uuid:project_id>/archive/",
+        project_views.project_archive,
+        name="project_archive",
+    ),
+    path(
+        "projects/<uuid:project_id>/delete/",
+        project_views.project_delete,
+        name="project_delete",
+    ),
+    path(
+        "projects/<uuid:project_id>/notes/",
+        project_views.project_note_add,
+        name="project_note_add",
+    ),
+    path(
+        "projects/<uuid:project_id>/notes/<uuid:note_id>/edit/",
+        project_views.project_note_edit,
+        name="project_note_edit",
+    ),
+    path(
+        "projects/<uuid:project_id>/notes/<uuid:note_id>/delete/",
+        project_views.project_note_delete,
+        name="project_note_delete",
     ),
     # Personal Knowledge Store (F31)
     path("knowledge/", web_views.knowledge_list, name="knowledge_list"),

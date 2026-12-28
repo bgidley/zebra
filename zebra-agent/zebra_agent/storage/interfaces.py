@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from zebra_agent.knowledge import KnowledgeEntry
     from zebra_agent.metrics import GymScore, TaskExecution, WorkflowRun, WorkflowStats
     from zebra_agent.profile import ValuesProfileVersion
+    from zebra_agent.projects import Project, ProjectDocument, ProjectGoal
     from zebra_agent.storage.trust import (
         FreeingStatus,
         TrustChangeRecord,
@@ -1063,6 +1064,166 @@ class TrustStore(ABC):
 
         Raises:
             ValueError: If the suggestion is unknown or not pending.
+        """
+        ...
+
+
+class ProjectStore(ABC):
+    """Abstract interface for projects, their notes and their goals (#361).
+
+    A project belongs to one user. Every method takes ``user_id`` first and only sees that
+    user's rows; a None ``user_id`` raises ``ValueError`` (there is no fallback to a current
+    user). A project that is missing and one that belongs to someone else both raise the same
+    ``ProjectNotFoundError``. Texts over a limit raise ``ProjectLimitError``. Types, errors and
+    limits are in ``zebra_agent.projects``.
+    """
+
+    @abstractmethod
+    async def initialize(self) -> None:
+        """Initialize the store."""
+        ...
+
+    @abstractmethod
+    async def close(self) -> None:
+        """Close the store and release resources."""
+        ...
+
+    @abstractmethod
+    async def create_project(
+        self, user_id: int, name: str, topic: str = "", instructions: str = ""
+    ) -> Project:
+        """Create a project. The name is trimmed; a blank one raises ``ValueError``."""
+        ...
+
+    @abstractmethod
+    async def get_project(self, user_id: int, project_id: str) -> Project:
+        """Return the user's project, archived or not, or raise ``ProjectNotFoundError``."""
+        ...
+
+    @abstractmethod
+    async def list_projects(self, user_id: int, include_archived: bool = False) -> list[Project]:
+        """Return the user's projects, newest first."""
+        ...
+
+    @abstractmethod
+    async def update_project(
+        self,
+        user_id: int,
+        project_id: str,
+        *,
+        name: str | None = None,
+        topic: str | None = None,
+        instructions: str | None = None,
+    ) -> Project:
+        """Change the given fields. None leaves a field as it is; ``""`` clears it."""
+        ...
+
+    @abstractmethod
+    async def set_archived(self, user_id: int, project_id: str, archived: bool) -> Project:
+        """Archive or restore a project. Setting the state it already has changes nothing."""
+        ...
+
+    @abstractmethod
+    async def add_document(
+        self, user_id: int, project_id: str, title: str, text: str, source: str = "user"
+    ) -> ProjectDocument:
+        """Add a note.
+
+        Args:
+            user_id: The project's owner.
+            project_id: The project.
+            title: Note title; may be empty.
+            text: Note text.
+            source: ``user`` or ``goal`` (written by a goal).
+
+        Raises:
+            ProjectNotFoundError: No such project for this user.
+            ProjectLimitError: The title is too long, or the project's notes together would
+                pass ``MAX_NOTES_CHARS`` (titles count too).
+        """
+        ...
+
+    @abstractmethod
+    async def update_document(
+        self,
+        user_id: int,
+        project_id: str,
+        document_id: str,
+        *,
+        title: str | None = None,
+        text: str | None = None,
+    ) -> ProjectDocument:
+        """Change a note. None leaves a field as it is.
+
+        Raises ``ProjectNotFoundError`` when the project has no such note, and
+        ``ProjectLimitError`` as ``add_document`` does.
+        """
+        ...
+
+    @abstractmethod
+    async def delete_document(self, user_id: int, project_id: str, document_id: str) -> bool:
+        """Delete a note. Returns False when the project has no such note."""
+        ...
+
+    @abstractmethod
+    async def list_documents(self, user_id: int, project_id: str) -> list[ProjectDocument]:
+        """Return the project's notes, oldest first."""
+        ...
+
+    @abstractmethod
+    async def record_goal(
+        self, user_id: int, project_id: str, goal: str, run_id: str
+    ) -> ProjectGoal:
+        """Record a goal in a project, before its process is created.
+
+        Raises:
+            ProjectNotFoundError: No such project for this user.
+            ProjectArchivedError: The project is archived.
+            ValueError: ``run_id`` is empty or already recorded in a project.
+        """
+        ...
+
+    @abstractmethod
+    async def set_goal_process(self, user_id: int, run_id: str, process_id: str) -> None:
+        """Link a recorded goal to its process.
+
+        Raises ``ProjectNotFoundError`` when the user has no recorded goal with ``run_id``,
+        for instance because the project was deleted in the meantime.
+        """
+        ...
+
+    @abstractmethod
+    async def list_goals(self, user_id: int, project_id: str) -> list[ProjectGoal]:
+        """Return the project's goals, newest first."""
+        ...
+
+    @abstractmethod
+    async def project_for_run(self, user_id: int, run_id: str) -> str | None:
+        """Return the id of the project the user's run belongs to, or None."""
+        ...
+
+    @abstractmethod
+    async def delete_project(self, user_id: int, project_id: str) -> dict[str, int]:
+        """Delete a project and everything its goals left behind.
+
+        In one transaction, removes:
+
+        - the process trees of its goals, found by ``ProjectGoal.process_id`` and by
+          ``__project_id__`` in the user's process properties (so a crash between creating a
+          process and linking it leaves nothing), with their tasks, tokens, locks and events;
+        - the runs, workflow memories and postmortems of its goals, by ``run_id``;
+        - the project's goals and notes, and the project itself.
+
+        Queued goals are deleted with the rest. The ethics audit is kept, as for user
+        deletion, and so are LLM spend rows, which hold no text. A store that holds only
+        projects (the in-memory one) removes only the project's own rows.
+
+        Returns:
+            Rows removed per kind: at least ``projects``, ``documents`` and ``goals``.
+
+        Raises:
+            ProjectNotFoundError: No such project for this user.
+            ProjectBusyError: One of its goals is executing or waiting. Nothing is removed.
         """
         ...
 

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}Edit note - Zebra Agent{% endblock %}
+{% block page_title %}Edit note{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-6">
+    <div>
+        <h1 class="text-xl font-semibold text-ink">Edit note</h1>
+        <p class="mt-1 break-words text-muted">In {{ project.name }}. Notes use {{ notes_used|floatformat:"0g" }} of {{ limits.notes|floatformat:"0g" }} characters, titles included.</p>
+    </div>
+    <form method="post" class="panel space-y-4 p-5">
+        {% csrf_token %}
+        {% include "partials/project_note_fields.html" %}
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="submit" class="btn btn-primary">Save note</button>
+            <a href="{% url 'project_detail' project.id %}#notes" class="btn btn-quiet">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

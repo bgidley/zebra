@@ -1,6 +1,6 @@
 # F9: Data Export (REQ-DATA-003)
 
-GitLab issue: #9
+GitLab issues: #9, #361 (projects)
 
 ## Goal & scope
 
@@ -18,6 +18,7 @@ zebra-export-<YYYY-MM-DD>.zip
 ├── memory.json        — episodic (workflow) + conceptual memory entries
 ├── metrics.json       — workflow run records
 ├── knowledge.json     — personal knowledge entries
+├── projects.json      — projects with their notes and goals
 └── workflows/
     └── <name>.yaml    — user workflow YAML files
 ```
@@ -29,7 +30,7 @@ zebra-export-<YYYY-MM-DD>.zip
   "format_version": 1,
   "user_id": "42",
   "exported_at": "2025-06-04T10:00:00+00:00",
-  "sections": ["processes", "memory", "metrics", "knowledge", "workflows"]
+  "sections": ["processes", "memory", "metrics", "knowledge", "projects", "workflows"]
 }
 ```
 
@@ -93,6 +94,25 @@ but with an empty list and a `"note"` field explaining the omission.
 Soft-deleted entries are included (`include_deleted=True`) so the export is
 complete for audit purposes.
 
+### projects.json
+
+The user's projects (#361), archived ones included, each with its notes and goals:
+
+```json
+{
+  "projects": [
+    {
+      "id": "...", "user_id": 42, "name": "...", "topic": "...", "instructions": "...",
+      "archived_at": null, "created_at": "...", "updated_at": "...",
+      "notes": [ <ProjectDocument.to_dict()> ],
+      "goals": [ <ProjectGoal.to_dict()> ]
+    }
+  ]
+}
+```
+
+Goal results are not repeated here: they are in `metrics.json` (`id` = the goal's `run_id`).
+
 ## Data model changes
 
 No new database tables or migrations. The exporter reads from existing stores
@@ -105,6 +125,7 @@ via their abstract interfaces.
 | `zebra_agent.export.DataExporter` | New service class |
 | `GET /api/export/` | New endpoint — returns ZIP download (auth required) |
 | `python manage.py export_data --user <id> --out <file>` | New management command |
+| `export_user_data(..., project_store=None)` | Optional `ProjectStore` for `projects.json` (#361) |
 | `agent_engine.get_knowledge()` | New accessor added to `agent_engine.py` |
 
 ## Control flow

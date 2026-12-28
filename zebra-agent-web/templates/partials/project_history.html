@@ -1,0 +1,31 @@
+{% load format_tags %}
+<section aria-labelledby="history-heading" class="space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="history-heading" class="font-medium text-ink">Goal history</h2>
+        <a href="{% url 'project_detail' project.id %}" class="btn btn-quiet btn-sm">Refresh</a>
+    </div>
+    {% if history %}
+    <ul class="panel divide-y divide-line">
+        {% for item in history %}
+        {% with row=item.row %}
+        <li class="space-y-1 px-5 py-3" data-testid="history-row">
+            <a href="{% url 'run_detail' row.run_id %}" class="block break-words text-sm text-ink underline underline-offset-2 hover:text-muted">{{ row.goal|truncatechars:200 }}</a>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
+                <span class="inline-flex items-center gap-1.5">
+                    <span aria-hidden="true" class="state-dot{% if row.status == "running" %} state-dot-running{% elif row.status == "succeeded" %} state-dot-ok{% elif row.status == "waiting" %} state-dot-needs{% elif row.status == "failed" or row.status == "rejected" %} state-dot-fail{% endif %}"></span>
+                    <span data-testid="history-status" class="{% if row.status == "succeeded" %}text-ok{% elif row.status == "waiting" %}text-needs{% elif row.status == "failed" or row.status == "rejected" %}text-fail{% else %}text-muted{% endif %}">{{ row.status|capfirst }}</span>
+                </span>
+                <span>{{ row.created_at|ago }}</span>
+                {% if row.workflow_name %}<span class="break-all">{{ row.workflow_name }}</span>{% endif %}
+                {% if item.task_url %}<a href="{{ item.task_url }}" class="text-needs underline underline-offset-2">Open the task</a>{% endif %}
+            </div>
+            {% if row.error %}<p class="break-words text-xs text-muted">{{ row.error|truncatechars:300 }}</p>{% endif %}
+        </li>
+        {% endwith %}
+        {% endfor %}
+    </ul>
+    {% if history|length == history_limit %}<p class="text-xs text-faint">Showing the latest {{ history_limit }} goals.</p>{% endif %}
+    {% else %}
+    <p class="text-sm text-muted">No goals have run in this project yet.</p>
+    {% endif %}
+</section>

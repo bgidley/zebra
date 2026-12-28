@@ -15,6 +15,7 @@ import logging
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import plain_goal
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -171,7 +172,10 @@ class FlagConcernsAction(TaskAction):
             reasoning=(reasoning or "(none given)")[:_MAX_PLAN_LEN],
         )
 
-        logger.info("Flagging planning concerns for goal: %s...", goal[:100])
+        logger.info(
+            "Flagging planning concerns for goal: %s...",
+            plain_goal(goal, context.process.properties)[:100],
+        )
 
         try:
             response = await provider.complete(

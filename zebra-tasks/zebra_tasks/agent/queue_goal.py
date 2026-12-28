@@ -98,6 +98,7 @@ class QueueGoalAction(TaskAction):
 
         # Gather available workflows (same builder as AgentLoop.process_goal)
         from zebra_agent.library import list_goal_workflows
+        from zebra_agent.project_goals import create_goal_process
 
         available = await list_goal_workflows(library)
 
@@ -118,12 +119,17 @@ class QueueGoalAction(TaskAction):
             properties["__llm_model__"] = context.process.properties["__llm_model__"]
 
         # Carry the submitting user over so the queued goal's user-scoped steps
-        # (consult_knowledge, profile/ethics context, run ownership) see them (#151)
+        # (consult_knowledge, profile/ethics context, run ownership) see them (#151),
+        # and keep it in the project this one runs in (#361)
         copy_user_properties(context.process.properties, properties)
 
         try:
             # Create the process in CREATED state — do NOT start it
-            process = await context.engine.create_process(definition, properties=properties)
+            process = await create_goal_process(
+                context.engine,
+                properties,
+                lambda: context.engine.create_process(definition, properties=properties),
+            )
             logger.info(
                 "QueueGoalAction: queued goal as process %s (priority=%d, deadline=%s)",
                 process.id[:12],

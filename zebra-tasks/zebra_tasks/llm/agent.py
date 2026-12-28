@@ -19,7 +19,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef
 
 from zebra_tasks.agent.run_kinds import SYSTEM_TAG, TOOL_GOAL_PREFIX
-from zebra_tasks.agent.user_context import copy_user_properties
+from zebra_tasks.agent.user_context import TOOL_RUN_ID_KEY, copy_user_properties
 from zebra_tasks.launch import LaunchRefused, create_library_process
 from zebra_tasks.llm.action import LLMCallAction
 from zebra_tasks.llm.base import LLMResponse, Message, MessageRole, ToolCall, ToolDefinition
@@ -491,7 +491,7 @@ class LLMAgentAction(LLMCallAction):
         props[DEPTH_KEY] = int(parent.get(DEPTH_KEY) or 0) + 1
         props["__parent_process_id__"] = context.process.id
         props["__parent_task_id__"] = task.id
-        props["run_id"] = str(uuid.uuid4())
+        props["run_id"] = props[TOOL_RUN_ID_KEY] = str(uuid.uuid4())
 
         try:
             child = await create_library_process(

@@ -6,6 +6,7 @@ from zebra.core.models import ProcessDefinition, ProcessState, TaskInstance, Tas
 from zebra.definitions.loader import load_definition_from_yaml
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import RESERVED_CHILD_KEYS
 from zebra_tasks.launch import LaunchRefused, create_library_process
 from zebra_tasks.subtasks.common import child_result, start_child
 
@@ -161,6 +162,8 @@ class ParallelSubworkflowsAction(TaskAction):
             sub_properties = wf_config.get("properties", {})
             resolved_properties = {}
             for prop_key, value in sub_properties.items():
+                if prop_key in RESERVED_CHILD_KEYS:
+                    continue  # only ever inherited
                 if isinstance(value, str):
                     resolved_properties[prop_key] = context.resolve_template(value)
                 else:

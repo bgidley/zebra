@@ -8,6 +8,7 @@ from zebra.core.models import (
 from zebra.definitions.loader import load_definition_from_yaml
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import RESERVED_CHILD_KEYS
 from zebra_tasks.launch import LaunchRefused, create_library_process
 from zebra_tasks.subtasks.common import child_result, start_child
 
@@ -158,6 +159,8 @@ class SubworkflowAction(TaskAction):
         sub_properties = task.properties.get("properties", {})
         resolved_properties = {}
         for key, value in sub_properties.items():
+            if key in RESERVED_CHILD_KEYS:
+                continue  # only ever inherited
             if isinstance(value, str):
                 resolved_properties[key] = context.resolve_template(value)
             else:

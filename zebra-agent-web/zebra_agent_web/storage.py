@@ -27,7 +27,9 @@ from zebra.core.models import (
     TaskState,
 )
 from zebra.storage.base import StateStore
+from zebra_agent.projects import ProjectNotFoundError
 
+from zebra_agent_web.locking import first_for_update
 from zebra_agent_web.middleware import get_current_user_id
 
 from .api.models import (
@@ -36,6 +38,7 @@ from .api.models import (
     ProcessEventModel,
     ProcessInstanceModel,
     ProcessLockModel,
+    ProjectModel,
     TaskInstanceModel,
 )
 
@@ -141,29 +144,48 @@ class DjangoStore(StateStore):
     # =========================================================================
 
     async def save_process(self, process: ProcessInstance) -> None:
-        """Save or update a process instance."""
+        """Save or update a process instance.
+
+        A project's process (``__project_id__``) is saved under the project's row lock,
+        which ``delete_project`` holds, and is never created once the project is gone
+        (#361).
+
+        Raises:
+            ProjectNotFoundError: A new or deleted process of a project that does not exist.
+        """
 
         @sync_to_async(thread_sensitive=False)
         def _save():
             props = process.properties or {}
             # Stamp user_id from process properties; fall back to current request user.
             user_id = props.get("__user_id__") or get_current_user_id()
-            ProcessInstanceModel.objects.update_or_create(
-                id=process.id,
-                defaults={
-                    "definition_id": process.definition_id,
-                    "state": process.state.value,
-                    "properties": _serialize_json(
-                        process.properties, f"process '{process.id}' properties"
-                    ),
-                    "parent_process_id": process.parent_process_id,
-                    "parent_task_id": process.parent_task_id,
-                    "created_at": process.created_at,
-                    "updated_at": process.updated_at,
-                    "completed_at": process.completed_at,
-                    "user_id": user_id,
-                },
-            )
+            project_id = props.get("__project_id__") or None
+            defaults = {
+                "definition_id": process.definition_id,
+                "state": process.state.value,
+                "properties": _serialize_json(
+                    process.properties, f"process '{process.id}' properties"
+                ),
+                "parent_process_id": process.parent_process_id,
+                "parent_task_id": process.parent_task_id,
+                "created_at": process.created_at,
+                "updated_at": process.updated_at,
+                "completed_at": process.completed_at,
+                "user_id": user_id,
+                "project_id": project_id,
+            }
+            if not project_id:
+                ProcessInstanceModel.objects.update_or_create(id=process.id, defaults=defaults)
+                return
+            with transaction.atomic():
+                # Without this, a daemon holding a deleted goal in memory would write it back.
+                project = first_for_update(ProjectModel.objects.filter(id=project_id))
+                if (
+                    project is None
+                    and not ProcessInstanceModel.objects.filter(id=process.id).exists()
+                ):
+                    raise ProjectNotFoundError()
+                ProcessInstanceModel.objects.update_or_create(id=process.id, defaults=defaults)
 
         await _save()
 

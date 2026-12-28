@@ -32,12 +32,17 @@ LOW_RATING_MAX = 2
 # Goals failed for these reasons were stopped on purpose; there is nothing to learn.
 _DELIBERATE_STOPS = ("Kill switch activated",)
 
+# Nothing ran and there is nothing to learn: the goal's project was gone (#361).
+_LOAD_PROJECT_TASK = "load_project_context"
+
 # Process properties carried onto the Postmortem process: who the goal was for
-# (journal ownership, #151) and the model tier to use.
+# (journal ownership, #151), its project (so deleting that finds this process, #361) and
+# the model tier to use.
 _CARRIED_KEYS = (
     "__user_id__",
     "__user_display_name__",
     "__user_identity_id__",
+    "__project_id__",
     "__llm_model__",
 )
 
@@ -53,11 +58,21 @@ async def needs_failure_postmortem(engine: WorkflowEngine, process: ProcessInsta
     props = process.properties or {}
     if POSTMORTEM_TASK_OUTPUT in props or not props.get("goal"):
         return False
+    if props.get("__failed_task__") == _LOAD_PROJECT_TASK:
+        return False
     error = str(props.get("__error__") or "")
     if any(reason in error for reason in _DELIBERATE_STOPS):
         return False
     definition = await engine.store.load_definition(process.definition_id)
     return definition is not None and definition.name == MAIN_LOOP_WORKFLOW
+
+
+async def _project_of(engine: WorkflowEngine, user_id: Any, run_id: str) -> str | None:
+    """The project of the user's run (#361), for callers that only know the run."""
+    projects = engine.extras.get("__project_store__")
+    if projects is None or user_id is None or not run_id:
+        return None
+    return await projects.project_for_run(user_id, run_id)
 
 
 async def start_postmortem(
@@ -104,6 +119,11 @@ async def start_postmortem(
     }
     properties.update({k: source[k] for k in _CARRIED_KEYS if source.get(k) is not None})
     try:
+        # A failed lookup skips the postmortem: deleting the project could not find it (#361).
+        if "__project_id__" not in properties:
+            project_id = await _project_of(engine, properties.get("__user_id__"), run_id)
+            if project_id:
+                properties["__project_id__"] = project_id
         definition = library.get_workflow(POSTMORTEM_WORKFLOW)
         process = await engine.create_process(definition, properties=properties)
         await engine.start_process(process.id)

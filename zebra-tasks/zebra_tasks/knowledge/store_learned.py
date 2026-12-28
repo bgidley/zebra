@@ -14,6 +14,7 @@ from typing import Any
 from zebra.core.models import ProcessState, TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.knowledge.add import store_knowledge_entry
 from zebra_tasks.knowledge.extract import resolve_raw, validate_candidates
 
@@ -41,8 +42,8 @@ class StoreLearnedKnowledgeAction(TaskAction):
       ``source="agent"`` entry updates that entry in place instead (e.g. a developing
       news story); conflicts with human entries still go to the user.
 
-    Skips when there is no ``__user_id__`` or no ``__knowledge_store__``. Never
-    fails the workflow.
+    Skips when there is no ``__user_id__`` or no ``__knowledge_store__``, and for a goal in
+    a project (#361: the entry could not be traced back to it). Never fails the workflow.
     """
 
     # #245: writes outside this run; judged at runtime, refused by strict gym
@@ -116,6 +117,9 @@ class StoreLearnedKnowledgeAction(TaskAction):
             context.set_process_property(output_key, result)
             return TaskResult.ok(output=result)
 
+        if context.get_process_property(PROJECT_ID_KEY) is not None:
+            logger.info("StoreLearnedKnowledgeAction: goal runs in a project — skipping")
+            return _finish("project")
         store = context.extras.get("__knowledge_store__")
         if store is None:
             logger.info("StoreLearnedKnowledgeAction: no knowledge store — skipping")

@@ -405,6 +405,15 @@ Template tag `{% render_schema_form %}` renders Tailwind-styled fields with per-
 
 `POST /api/kill-switch/` sets a persisted `halted` flag in `SystemStateModel`. The daemon checks this flag before each goal pickup and while waiting on a goal — `GoalTracker.cancel_active` sets the executing goal's cancel reason, which `start_process_with_timeout` picks up as its `cancel_check` (#142), and its process is failed ("Kill switch activated") within a couple of seconds; goals parked on a human task are left alone. `python manage.py kill_switch --halt|--resume|--status` is the CLI equivalent. See [f2-kill-switch.md](f2-kill-switch.md).
 
+### Projects (#361)
+
+`/projects/` (no nav entry until #366): a user's topic workspace with instructions, notes and goals. A goal run
+or queued in a project carries `__project_id__`; the main loop's first step (`load_project_context`, v20) loads
+the project's text, which then follows the goal in the ethics gate, selector, creators and executed workflow.
+Continued runs stay in the project. History uses `zebra_agent.goal_outcome`. Deleting a project removes its
+processes, runs, memories and postmortems in one transaction. Memory and run history are **not** yet separated
+between projects. Design: [projects-design.md](projects-design.md).
+
 ### Onboarding wizard (#276)
 
 Share link (#330): signed-in `/invite/` (main-nav "Invite a friend", 404 while onboarding is off) shows the

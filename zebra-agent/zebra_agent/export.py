@@ -5,6 +5,7 @@ Produces a portable ZIP archive containing all user data:
 - memory.json     — episodic (workflow) + conceptual memory entries
 - metrics.json    — workflow run records
 - knowledge.json  — personal knowledge entries
+- projects.json   — projects (archived too) with their notes and goals
 - manifest.json   — format version, user_id, export timestamp
 - workflows/      — user YAML workflow files
 
@@ -21,7 +22,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from zebra_agent.storage.interfaces import MemoryStore, MetricsStore, PersonalKnowledgeStore
+    from zebra_agent.storage.interfaces import (
+        MemoryStore,
+        MetricsStore,
+        PersonalKnowledgeStore,
+        ProjectStore,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,7 @@ class DataExporter:
         knowledge_store: PersonalKnowledgeStore | None = None,
         process_store: Any = None,
         workflow_library: Any = None,
+        project_store: ProjectStore | None = None,
     ) -> bytes:
         """Build a ZIP archive of all data for the given user.
 
@@ -54,6 +61,7 @@ class DataExporter:
             knowledge_store: Optional PersonalKnowledgeStore to export knowledge entries.
             process_store: Optional StateStore to export process instances.
             workflow_library: Optional WorkflowLibrary to export YAML workflow files.
+            project_store: Optional ProjectStore to export projects, notes and goals.
 
         Returns:
             ZIP archive as raw bytes.
@@ -88,6 +96,11 @@ class DataExporter:
             knowledge_data = await self._export_knowledge(user_id, knowledge_store)
             zf.writestr("knowledge.json", _to_json(knowledge_data))
             manifest["sections"].append("knowledge")
+
+            # projects.json
+            projects_data = await self._export_projects(user_id, project_store)
+            zf.writestr("projects.json", _to_json(projects_data))
+            manifest["sections"].append("projects")
 
             # workflows/ directory
             workflow_count = await self._export_workflows(zf, workflow_library)
@@ -202,6 +215,31 @@ class DataExporter:
         except Exception as exc:
             logger.warning("Failed to export knowledge: %s", exc)
             return {"entries": [], "error": str(exc)}
+
+    async def _export_projects(
+        self, user_id: str | int, project_store: ProjectStore | None
+    ) -> dict:
+        """Export the user's projects, archived ones included, with notes and goals."""
+        if project_store is None:
+            return {"projects": [], "note": "no_project_store"}
+
+        try:
+            uid = int(user_id)
+            result = []
+            for project in await project_store.list_projects(uid, include_archived=True):
+                notes = await project_store.list_documents(uid, project.id)
+                goals = await project_store.list_goals(uid, project.id)
+                result.append(
+                    {
+                        **project.to_dict(),
+                        "notes": [n.to_dict() for n in notes],
+                        "goals": [g.to_dict() for g in goals],
+                    }
+                )
+            return {"projects": result}
+        except Exception:
+            logger.warning("Failed to export projects", exc_info=True)
+            return {"projects": [], "error": "projects export failed; see the server log"}
 
     async def _export_workflows(self, zf: zipfile.ZipFile, workflow_library: Any) -> int:
         """Write YAML workflow files into the workflows/ directory in the ZIP."""

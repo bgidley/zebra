@@ -37,6 +37,7 @@ This file provides coding agent guidelines specific to the `zebra-agent-web` pac
 | `zebra_agent_web/api/serializers.py` | DRF serializers |
 | `zebra_agent_web/api/urls.py` | API URL routing |
 | `zebra_agent_web/api/engine.py` | Engine integration |
+| `zebra_agent_web/api/goals.py` | `queue_goal()` (daemon queue; `project_id=`, #361) and `goal_project(projects, user_id, project_id, previous_run_id)`: the project a submitted goal runs in, checked before anything starts; a continued or follow-up run stays in its project. `PROJECT_REFUSALS` / `project_refusal_status()`: 404 missing or foreign, 409 archived or a different project from the previous run |
 | `zebra_agent_web/api/agent_engine.py` | Agent engine wrapper (creates BudgetManager + injection); `install_builtin_workflows()` copies new/upgraded built-ins and keeps old versions' stored definitions for processes pinned to them (#219) |
 | `zebra_agent_web/api/daemon.py` | Shared daemon loop (`run_daemon_loop()`; with a builder spool each tick runs `BuilderWatcher`, `make_builder_watcher()`, #98); `queue_routine_goal()` / `resolve_routine_user()` queue scheduled routine goals as `run_as` or the owner (first active superuser, else earliest-created active user) (F155) |
 | `fixtures/routines/*.yaml` | Built-in routines: `goal_queue_tick`, `dream_cycle`, `compact_memory`, `daily_news_reading` (F155) |
@@ -69,6 +70,9 @@ This file provides coding agent guidelines specific to the `zebra-agent-web` pac
 | `zebra_agent_web/storage.py` | DjangoStore (StateStore for workflow state) |
 | `zebra_agent_web/locking.py` | `first_for_update(queryset)`: lock and return one row without `LIMIT`. Never write `select_for_update().first()` (or a slice): Oracle refuses `FOR UPDATE` with `FETCH FIRST` and SQLite hides it (`tests/unit/test_locking.py` scans for it, #232) |
 | `zebra_agent_web/memory_store.py` | DjangoMemoryStore (MemoryStore for agent memory); `search_*` use Oracle vector search (#169); postmortems (`PostmortemModel`, #175) |
+| `zebra_agent_web/api/project_views.py` | The project pages (#361), routes `project_*` under `/projects/`; every route is 404 for another user (route inventory in `tests/unit/test_project_pages.py`); goals post to `run_goal_execute` / `run_goal_queue` |
+| `zebra_agent_web/project_store.py` | DjangoProjectStore (ProjectStore, #361) over `ProjectModel` / `ProjectDocumentModel` / `ProjectGoalModel` (`zebra_projects`, `zebra_project_documents`, `zebra_project_goals`, migration 0040); writes lock the project row; `agent_engine.get_projects()`. `tests/unit/test_project_store.py` runs one contract against this and `InMemoryProjectStore` |
+| `zebra_agent_web/project_deletion.py` | Permanent deletion of a project and its traces, behind `DjangoProjectStore.delete_project` (#361): finds processes (goals, `__project_id__`, children, replays, postmortems), refuses while any is busy. `DjangoStore.save_process` saves a project's process under the project row lock and never creates one for a missing project. A new table holding goal text must be added here (`tests/unit/test_project_deletion.py` searches every model) |
 | `zebra_agent_web/embeddings.py` | In-database embeddings (#169): `embedding VECTOR` columns, ONNX model load from Object Storage (resource principal), triggers, backfill, `vector_search_ready()`, `nearest_ids()`. Run `manage.py load_embedding_model [--strict]` (entrypoint runs it after `migrate`). See `specs/memory-vector-embeddings-design.md` |
 | `zebra_agent_web/metrics_store.py` | DjangoMetricsStore (MetricsStore for metrics); gym scores (`GymScoreModel`, table `zebra_gym_scores`, #171) |
 | `zebra_agent_web/api/models.py` | Django models for workflow data |
@@ -627,8 +631,9 @@ POST /api/tasks/<task_id>/complete/
 |-----|------|---------|
 | `/` | `dashboard` | Main dashboard (Needs-you strip: first 5 inbox items; running activities panel, budget status card) |
 | `/run/` | `run_goal_form` | Goal input form (includes priority/deadline/queue options) |
-| `/run/execute/` | `run_goal_execute` | Start goal execution |
-| `/run/queue/` | `run_goal_queue` | Queue goal for deferred daemon execution |
+| `/run/execute/` | `run_goal_execute` | Start goal execution; optional `project_id` (#361) |
+| `/run/queue/` | `run_goal_queue` | Queue goal for deferred daemon execution; optional `project_id` (#361) |
+| `/projects/`, `/projects/<id>/…` | `project_views.project_*` | Projects: list, create, edit, archive, delete, notes, goals (#361; no nav entry until #366) |
 | `/runs/` | `recent_runs` | Legacy: redirects to `/activity/?show_completed=true` |
 | `/runs/in-progress/` | `in_progress_runs` | Legacy: redirects to `/activity/` |
 | `/runs/<id>/` | `run_detail` | Run details with diagram (includes cost column) |

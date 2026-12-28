@@ -1,0 +1,78 @@
+{% comment %}
+Posts to the ordinary goal views with project_id, so there is one submission path (#361).
+{% endcomment %}{% load icon_tags %}
+<section aria-labelledby="run-heading" class="space-y-3">
+    <h2 id="run-heading" class="font-medium text-ink">Run a goal in this project</h2>
+    <form id="goal-form" class="panel" method="post" action="{% url 'run_goal_execute' %}"
+          hx-post="{% url 'run_goal_execute' %}" hx-target="#result-container"
+          hx-disabled-elt="#goal-form button">
+        {% csrf_token %}
+        <input type="hidden" name="project_id" value="{{ project.id }}">
+        <div class="space-y-4 p-5">
+            <div>
+                <label for="goal" class="block text-sm font-medium text-ink">Goal</label>
+                <textarea id="goal" name="goal" rows="4" required class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs resize-y"></textarea>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-3">
+                <label class="block min-w-0 text-sm text-muted">Model
+                    <select name="model" class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs">
+                        <option value="">Default (medium)</option>
+                        <option value="low">Low: cheapest</option>
+                        <option value="medium">Medium: balanced</option>
+                        <option value="high">High: more capable</option>
+                        <option value="max">Max: best available</option>
+                    </select>
+                </label>
+                <label class="block min-w-0 text-sm text-muted">Priority (when queued)
+                    <select name="priority" class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs">
+                        <option value="1">1 Low</option>
+                        <option value="2">2 Below normal</option>
+                        <option value="3" selected>3 Normal</option>
+                        <option value="4">4 High</option>
+                        <option value="5">5 Urgent</option>
+                    </select>
+                </label>
+                <label class="block min-w-0 text-sm text-muted">Deadline (when queued)
+                    <input type="datetime-local" name="deadline" class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs">
+                </label>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3">
+            <p class="text-xs text-faint"><span class="text-muted">Run now</span> starts immediately. <span class="text-muted">Queue</span> waits for the budget daemon.</p>
+            <div class="flex items-center gap-2">
+                <button type="button" class="btn" hx-post="{% url 'run_goal_queue' %}"
+                        hx-target="#result-container" hx-include="#goal-form"
+                        hx-disabled-elt="#goal-form button">
+                    {% icon "tray" class="h-4 w-4" %}Queue
+                </button>
+                <button type="submit" class="btn btn-primary">{% icon "lightning" class="h-4 w-4" %}Run now</button>
+            </div>
+        </div>
+    </form>
+    <p id="goal-error" role="alert" class="hidden rounded-md border border-fail/40 bg-fail/15 px-4 py-3 text-sm text-ink"></p>
+    <div id="result-container"></div>
+    <script>
+    (function () {
+        // htmx does not swap error responses, so say what happened.
+        var form = document.getElementById('goal-form');
+        var error = document.getElementById('goal-error');
+        var messages = {
+            400: 'Write a goal first.',
+            403: 'Your session has expired. Reload the page and try again.',
+            404: 'This project no longer exists. Nothing was started.',
+            409: 'This project is archived. Nothing was started.'
+        };
+        function show(text) {
+            error.textContent = text;
+            error.classList.toggle('hidden', !text);
+        }
+        form.addEventListener('htmx:beforeRequest', function () { show(''); });
+        form.addEventListener('htmx:responseError', function (e) {
+            show(messages[e.detail.xhr.status] || 'The goal could not be started. Try again.');
+        });
+        form.addEventListener('htmx:sendError', function () {
+            show('Could not reach the server. Try again.');
+        });
+    })();
+    </script>
+</section>

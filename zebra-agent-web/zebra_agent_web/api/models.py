@@ -43,6 +43,9 @@ class ProcessInstanceModel(models.Model):
     definition_id = models.CharField(max_length=255, db_index=True)
     state = models.CharField(max_length=50, db_index=True)
     user_id = models.IntegerField(null=True, blank=True, db_index=True)
+    project_id = models.CharField(
+        max_length=36, null=True, blank=True, db_index=True, help_text="__project_id__ (#361)"
+    )
     properties = models.TextField(
         blank=True, default="{}", help_text="JSON serialized properties dict"
     )
@@ -879,6 +882,76 @@ class KnowledgeEntryModel(models.Model):
 
     def __str__(self):
         return f"[{self.category}] {self.key} (user={self.user_id})"
+
+
+# =============================================================================
+# Projects (#361)
+# =============================================================================
+
+# Oracle's NVARCHAR2 counts UTF-16 units, so an emoji takes two: name and title columns are
+# twice the 200 characters that zebra_agent.projects allows. The store enforces the limits.
+
+
+class ProjectModel(models.Model):
+    """A user's project: topic and standing instructions for the goals run in it."""
+
+    id = models.CharField(max_length=36, primary_key=True)
+    user_id = models.BigIntegerField(db_index=True)
+    name = models.CharField(max_length=400)
+    topic = models.TextField(blank=True, default="")
+    instructions = models.TextField(blank=True, default="")
+    archived_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "zebra_projects"
+        verbose_name = "Project"
+        verbose_name_plural = "Projects"
+
+    def __str__(self):
+        return f"Project({self.id}, user={self.user_id})"
+
+
+class ProjectDocumentModel(models.Model):
+    """A note in a project."""
+
+    id = models.CharField(max_length=36, primary_key=True)
+    project = models.ForeignKey(ProjectModel, on_delete=models.CASCADE, related_name="documents")
+    user_id = models.BigIntegerField(db_index=True)
+    title = models.CharField(max_length=400, blank=True, default="")
+    text = models.TextField(blank=True, default="")
+    source = models.CharField(max_length=20, default="user", help_text="user | goal")
+    created_at = models.DateTimeField()
+    updated_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "zebra_project_documents"
+        verbose_name = "Project Document"
+        verbose_name_plural = "Project Documents"
+
+    def __str__(self):
+        return f"ProjectDocument({self.id}, project={self.project_id})"
+
+
+class ProjectGoalModel(models.Model):
+    """A goal run in a project; links the project to its run and process."""
+
+    id = models.CharField(max_length=36, primary_key=True)
+    project = models.ForeignKey(ProjectModel, on_delete=models.CASCADE, related_name="goals")
+    user_id = models.BigIntegerField(db_index=True)
+    goal = models.TextField()
+    run_id = models.CharField(max_length=255, unique=True)
+    process_id = models.CharField(max_length=255, null=True, blank=True)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "zebra_project_goals"
+        verbose_name = "Project Goal"
+        verbose_name_plural = "Project Goals"
+
+    def __str__(self):
+        return f"ProjectGoal(run={self.run_id}, project={self.project_id})"
 
 
 # =============================================================================
