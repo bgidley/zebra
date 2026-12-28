@@ -39,6 +39,8 @@ _CARRIED_KEYS = (
     "__user_display_name__",
     "__user_identity_id__",
     "__llm_model__",
+    # #361: the postmortem holds the goal's text, so it is deleted with its project.
+    "__project_id__",
 )
 
 
@@ -58,6 +60,18 @@ async def needs_failure_postmortem(engine: WorkflowEngine, process: ProcessInsta
         return False
     definition = await engine.store.load_definition(process.definition_id)
     return definition is not None and definition.name == MAIN_LOOP_WORKFLOW
+
+
+async def _project_of(engine: WorkflowEngine, user_id: Any, run_id: str) -> str | None:
+    """The project of the user's run (#361), for callers that only know the run."""
+    projects = engine.extras.get("__project_store__")
+    if projects is None or user_id is None or not run_id:
+        return None
+    try:
+        return await projects.project_for_run(user_id, run_id)
+    except Exception as e:  # noqa: BLE001 - a postmortem must never break its caller
+        logger.warning("Could not look up the project of run %s: %s", run_id, e)
+        return None
 
 
 async def start_postmortem(
@@ -103,6 +117,10 @@ async def start_postmortem(
         "__task_executions__": source.get("__task_executions__", []),
     }
     properties.update({k: source[k] for k in _CARRIED_KEYS if source.get(k) is not None})
+    if "__project_id__" not in properties:
+        project_id = await _project_of(engine, properties.get("__user_id__"), run_id)
+        if project_id:
+            properties["__project_id__"] = project_id
     try:
         definition = library.get_workflow(POSTMORTEM_WORKFLOW)
         process = await engine.create_process(definition, properties=properties)
