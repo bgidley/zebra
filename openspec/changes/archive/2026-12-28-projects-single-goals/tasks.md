@@ -22,4 +22,4 @@
 ## 6. Delivery
 - [x] 6.1 Independent review of the combined diff
 - [x] 6.2 `specs/projects-design.md`, `specs/AGENTS.md`, `specs/zebra-as-is.md`
-- [ ] 6.3 Full tests, browser check, CI, deploy, outcome review
+- [x] 6.3 Full tests, browser check, CI (deploy and outcome review are recorded on #361)
