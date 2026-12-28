@@ -21,6 +21,7 @@ from tests.test_ethics_workflow import (
 )
 from zebra_agent.library import WorkflowLibrary
 from zebra_agent.loop import AgentLoop
+from zebra_agent.memory import WorkflowMemoryEntry
 from zebra_agent.metrics import WorkflowRun
 from zebra_agent.postmortem import (
     needs_failure_postmortem,
@@ -30,6 +31,7 @@ from zebra_agent.postmortem import (
 )
 from zebra_agent.storage.memory import InMemoryMemoryStore
 from zebra_agent.storage.metrics import InMemoryMetricsStore
+from zebra_agent.storage.projects import InMemoryProjectStore
 
 WORKFLOWS = Path(__file__).parent.parent / "workflows"
 
@@ -145,6 +147,27 @@ class TestNeedsFailurePostmortem:
         process = await _failed_main_loop(engine, main_loop, __error__="Kill switch activated")
         assert not await needs_failure_postmortem(engine, process)
 
+    async def test_goal_whose_project_is_gone_does_not(self, main_loop):
+        """Nothing ran, and its text must not outlive the deleted project (#361)."""
+        engine = _postmortem_engine(InMemoryMemoryStore())
+        process = await _failed_main_loop(
+            engine,
+            main_loop,
+            __error__="This goal's project no longer exists, so it was not run",
+            __failed_task__="load_project_context",
+        )
+        assert not await needs_failure_postmortem(engine, process)
+
+    async def test_postmortem_process_carries_the_project(self, main_loop, library, llm):
+        """Deleting the project finds the Postmortem process by it (#361)."""
+        engine = _postmortem_engine(InMemoryMemoryStore())
+        failed = await _failed_main_loop(
+            engine, main_loop, __error__="Goal timed out after 900s", __project_id__="p-1"
+        )
+        process_id = await postmortem_failed_goal(engine, library, failed)
+        process = await engine.store.load_process(process_id)
+        assert process.properties["__project_id__"] == "p-1"
+
     async def test_completed_goal_does_not(self, main_loop):
         engine = _postmortem_engine(InMemoryMemoryStore())
         process = await _failed_main_loop(engine, main_loop)
@@ -246,6 +269,73 @@ class TestLowRatingPostmortem:
         assert stored.trigger == "low_rating"
         assert stored.user_id == 5
         assert "rated the result 2/5" in llm.complete.call_args.kwargs["messages"][1].content
+
+    async def _in_project(self, loop, run) -> str:
+        projects = InMemoryProjectStore()
+        loop.engine.extras["__project_store__"] = projects
+        project = await projects.create_project(run.user_id, "Poems")
+        await projects.record_goal(run.user_id, project.id, run.goal, run.id)
+        return project.id
+
+    async def test_low_rating_postmortem_carries_the_project(self, library, llm):
+        memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()
+        run = await self._run(metrics)
+        loop = await self._loop(library, memory, metrics)
+        project_id = await self._in_project(loop, run)
+
+        await loop.record_rating(run.id, 1)
+        await asyncio.gather(*loop._background_tasks)
+
+        (process,) = await loop.engine.store.list_processes(include_completed=True)
+        assert process.properties["__project_id__"] == project_id
+
+    @pytest.mark.parametrize("case", ["in_project", "lookup_fails", "outside"])
+    async def test_feedback_on_a_project_run_stays_out_of_conceptual_memory(self, library, case):
+        """#361: the feedback is kept on the run, the shared index is not refreshed."""
+        memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()
+        run = await self._run(metrics)
+        loop = await self._loop(library, memory, metrics)
+        if case != "outside":
+            await self._in_project(loop, run)
+        if case == "lookup_fails":
+            loop.engine.extras["__project_store__"].project_for_run = AsyncMock(
+                side_effect=OSError("down")
+            )
+        await memory.add_workflow_memory(
+            WorkflowMemoryEntry.create(
+                workflow_name=run.workflow_name,
+                goal=run.goal,
+                success=True,
+                input_summary="",
+                output_summary="",
+                effectiveness_notes="",
+                tokens_used=1,
+                run_id=run.id,
+            )
+        )
+        with patch.object(loop, "_refresh_conceptual_memory", AsyncMock()) as refresh:
+            assert await loop.record_feedback(run.id, "Shorter lines") is True
+            await asyncio.sleep(0)
+
+        assert refresh.called is (case == "outside")
+        entry = await memory.get_workflow_memory_by_run_id(run.id)
+        assert entry.user_feedback == "Shorter lines"
+
+    async def test_low_rating_postmortem_needs_the_project_lookup(self, library, llm):
+        """Without it the postmortem could not be found when the project is deleted."""
+        memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()
+        run = await self._run(metrics)
+        loop = await self._loop(library, memory, metrics)
+        await self._in_project(loop, run)
+        loop.engine.extras["__project_store__"].project_for_run = AsyncMock(
+            side_effect=OSError("down")
+        )
+
+        await loop.record_rating(run.id, 1)
+        await asyncio.gather(*loop._background_tasks)
+
+        assert await memory.get_recent_postmortems() == []
+        assert await loop.engine.store.list_processes(include_completed=True) == []
 
     async def test_good_rating_writes_none(self, library, llm):
         memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()

@@ -7,6 +7,8 @@ from datetime import UTC
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.project_context import shareable_feedback
+from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -37,6 +39,8 @@ class UpdateConceptualMemoryAction(TaskAction):
     Output:
         - updated: bool — whether update succeeded
         - concept: the concept label that was updated/created
+        - skipped: "project" for a goal in a project (#361): the shared index cannot tell
+          which project an entry came from, so deleting the project could not remove it
 
     Example workflow usage:
         ```yaml
@@ -94,6 +98,12 @@ class UpdateConceptualMemoryAction(TaskAction):
             description="Concept label that was updated/created",
             required=False,
         ),
+        ParameterDef(
+            name="skipped",
+            type="string",
+            description="'project' when skipped because the goal runs in a project",
+            required=False,
+        ),
     ]
 
     SYSTEM_PROMPT = (
@@ -142,6 +152,12 @@ class UpdateConceptualMemoryAction(TaskAction):
 
         result = {"updated": False, "concept": None}
 
+        if context.process.properties.get(PROJECT_ID_KEY) is not None:
+            logger.info("UpdateConceptualMemoryAction: goal runs in a project — skipping")
+            result["skipped"] = "project"
+            context.set_process_property(output_key, result)
+            return TaskResult.ok(output=result)
+
         if not workflow_name or not goal:
             logger.info("UpdateConceptualMemoryAction: missing workflow_name or goal — skipping")
             context.set_process_property(output_key, result)
@@ -163,7 +179,7 @@ class UpdateConceptualMemoryAction(TaskAction):
             ratings = [m.rating for m in wf_memories if m.rating is not None]
             avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else None
             use_count = len(wf_memories)
-            user_feedbacks = [m.user_feedback for m in wf_memories if m.user_feedback]
+            user_feedbacks = await shareable_feedback(wf_memories, context.extras)
 
             # Build LLM prompt
             status = "SUCCESS" if success else "FAILURE"

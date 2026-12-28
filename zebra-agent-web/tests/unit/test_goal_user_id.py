@@ -13,6 +13,7 @@ from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from django.test import RequestFactory
 from rest_framework.test import APIClient
+from zebra_agent.storage import InMemoryProjectStore
 from zebra_agent_web.api import views, web_views
 from zebra_agent_web.api.identity import goal_identity, goal_identity_sync, set_identity_sync
 
@@ -94,6 +95,7 @@ def test_api_continue_passes_identity_to_queue_goal(owner):
     metrics = MagicMock(get_run=AsyncMock(return_value=run))
     fake = MagicMock(ensure_initialized=AsyncMock())
     fake.get_metrics.return_value = metrics
+    fake.get_projects.return_value = InMemoryProjectStore()
     client = APIClient()
     client.force_authenticate(user=owner)
 

@@ -11,6 +11,8 @@ import logging
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import plain_goal
+
 logger = logging.getLogger(__name__)
 
 _MAX_REASONING_LEN = 500
@@ -119,7 +121,7 @@ class RecordDilemmaResolutionAction(TaskAction):
                 reasoning = f"{reasoning} Note: {note}"
             entry = EthicsAuditEntry(
                 process_id=task.process_id,
-                goal=str(goal)[:_MAX_REASONING_LEN],
+                goal=plain_goal(str(goal), context.process.properties)[:_MAX_REASONING_LEN],
                 approved=(decision == "proceed"),
                 overall_reasoning=reasoning[:_MAX_REASONING_LEN],
                 check_type="dilemma_resolution",

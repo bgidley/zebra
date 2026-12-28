@@ -13,6 +13,7 @@ from zebra_tasks.agent.creator import (
 )
 from zebra_tasks.agent.followup import with_previous_run
 from zebra_tasks.agent.leak_guard import LeakGuard
+from zebra_tasks.agent.project_context import with_project_context
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -176,7 +177,8 @@ class WorkflowVariantCreatorAction(TaskAction):
                 "creating_variant", {"source": source_name, "suggested_name": suggested_name}
             )
 
-        goal_text = with_previous_run(goal, context.process.properties)
+        props = context.process.properties
+        goal_text = with_project_context(with_previous_run(goal, props), props)
         prompt = f"New goal: {goal_text}\n"
         if suggested_name:
             prompt += f"Suggested variant name: {suggested_name}\n"

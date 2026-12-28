@@ -20,6 +20,7 @@ from zebra.tasks.registry import ActionRegistry
 from zebra_tasks.agent.continuation_assessor import ContinuationAssessorAction
 from zebra_tasks.agent.history import AssessHistoryNeedAction, GetWorkflowHistoryAction
 from zebra_tasks.agent.postmortem import WritePostmortemAction
+from zebra_tasks.agent.project_context import LoadProjectContextAction
 from zebra_tasks.agent.propagate_failure import PropagateFailureAction
 from zebra_tasks.agent.record_dilemma_resolution import RecordDilemmaResolutionAction
 from zebra_tasks.agent.record_ethics_rejection import RecordEthicsRejectionAction
@@ -214,6 +215,8 @@ def _make_registry(ethics_gate_class, execute_class=None):
     """Build a registry with stub actions and the given ethics gate class."""
     registry = ActionRegistry()
     registry.register_defaults()  # registers route_name condition
+    # #361: real project step — a goal in no project passes straight through
+    registry.register_action("load_project_context", LoadProjectContextAction)
     registry.register_action("consult_memory", StubConsultMemory)
     registry.register_action("consult_knowledge", StubConsultKnowledge)
     registry.register_action("ethics_gate", ethics_gate_class)

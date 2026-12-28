@@ -8,6 +8,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import with_previous_run
+from zebra_tasks.agent.project_context import with_project_context
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, extract_voice, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -392,8 +393,9 @@ Note: create_new and create_variant are mutually exclusive. If use_existing, bot
         except Exception as e:
             return TaskResult.fail(f"Failed to get LLM provider: {e}")
 
-        # Build prompt (F116: include previous run context for follow-up goals)
-        prompt = f"Goal: {with_previous_run(goal, context.process.properties)}\n\n"
+        # Build prompt (F116: previous run context for follow-up goals; #361: project)
+        props = context.process.properties
+        prompt = f"Goal: {with_project_context(with_previous_run(goal, props), props)}\n\n"
 
         # Inject memory context if available
         if memory_context:

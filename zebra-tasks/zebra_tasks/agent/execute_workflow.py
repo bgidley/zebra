@@ -19,8 +19,13 @@ from zebra_tasks.agent.followup import (
 )
 from zebra_tasks.agent.history import with_workflow_history
 from zebra_tasks.agent.postmortem import with_lessons
+from zebra_tasks.agent.project_context import (
+    PROJECT_CONTEXT_KEY,
+    with_project_context,
+    without_delimiters,
+)
 from zebra_tasks.agent.stuck import with_help_guidance
-from zebra_tasks.agent.user_context import copy_user_properties
+from zebra_tasks.agent.user_context import PLAIN_GOAL_KEY, copy_user_properties
 from zebra_tasks.commons.supervised import (
     SUPERVISED_LAUNCH_KEY,
     SUPERVISED_REJECTED_KEY,
@@ -464,9 +469,13 @@ class ExecuteGoalWorkflowAction(TaskAction):
         sub_properties = {
             # F138: append any workflow history fetched earlier in the loop;
             # #176: the user's answers to earlier help requests; #175: lessons.
-            "goal": with_lessons(
-                with_help_guidance(
-                    with_workflow_history(with_previous_run(goal, props), props), props
+            # #361: the project goes last, so none of the others can pose as part of it.
+            "goal": with_project_context(
+                with_lessons(
+                    with_help_guidance(
+                        with_workflow_history(with_previous_run(goal, props), props), props
+                    ),
+                    props,
                 ),
                 props,
             ),
@@ -478,8 +487,11 @@ class ExecuteGoalWorkflowAction(TaskAction):
         if "__llm_model__" in context.process.properties:
             sub_properties["__llm_model__"] = context.process.properties["__llm_model__"]
 
-        # The goal workflow runs as the submitting user (trust gate, knowledge; #151)
+        # The goal workflow runs as the submitting user (trust gate, knowledge; #151),
+        # in the same project (#361)
         copy_user_properties(context.process.properties, sub_properties)
+        if PROJECT_CONTEXT_KEY in props:
+            sub_properties[PLAIN_GOAL_KEY] = without_delimiters(goal)
 
         # #187: retrying a failed run resumes where it stopped, keeping the answers
         # already given, instead of asking every question again.

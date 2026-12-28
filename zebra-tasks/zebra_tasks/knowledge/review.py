@@ -25,6 +25,8 @@ Proposals are applied under fixed rules:
 Every change is recorded in ``changes`` with the entry's state before and after,
 so the review can be audited and undone (:func:`revert_knowledge_changes`).
 Users with no runs in the window are never looked at, so they cost no LLM call.
+Runs in a project are left out (#361): what is learnt from them could not be removed with
+the project.
 """
 
 import json
@@ -124,6 +126,7 @@ def _empty_output(cutoff: datetime | None = None) -> dict[str, Any]:
         "cutoff": _iso(cutoff),
         "users_reviewed": 0,
         "runs_reviewed": 0,
+        "project_runs_skipped": 0,
         "counts": dict.fromkeys(COUNT_KEYS, 0),
         "examples": {k: [] for k in COUNT_KEYS},
         "changes": [],
@@ -313,8 +316,12 @@ class ReviewKnowledgeAction(TaskAction):
 
         by_user: dict[int, list[Any]] = {}
         for run in runs:
-            if getattr(run, "user_id", None) is not None:
-                by_user.setdefault(run.user_id, []).append(run)
+            if getattr(run, "user_id", None) is None:
+                continue
+            if await self._in_project(context, run, out):
+                out["project_runs_skipped"] += 1
+                continue
+            by_user.setdefault(run.user_id, []).append(run)
         if not by_user:
             logger.info("Knowledge review: no user runs since %s", cutoff.isoformat())
             return out
@@ -336,6 +343,19 @@ class ReviewKnowledgeAction(TaskAction):
     # ------------------------------------------------------------------
     # Gather
     # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _in_project(context: ExecutionContext, run: Any, out: dict[str, Any]) -> bool:
+        """Whether *run* belongs to a project; True when that cannot be told."""
+        projects = context.extras.get("__project_store__")
+        if projects is None:
+            return False
+        try:
+            return await projects.project_for_run(run.user_id, run.id) is not None
+        except Exception as e:
+            logger.warning("Knowledge review: no project lookup for run %s: %s", run.id, e)
+            out["errors"].append(f"run {run.id}: project lookup failed: {e}")
+            return True
 
     async def _run_context(self, context: ExecutionContext, run: Any) -> dict[str, Any]:
         """Summarise one run for the LLM, including the user's human-task answers."""

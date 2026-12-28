@@ -577,7 +577,8 @@ def run_continue(request, run_id):
     """Continue a finished run with a progress comment (F134).
 
     Queues the continuation for the budget daemon (durable across redeploys)
-    with the previous run's context, task progress and chain summary.
+    with the previous run's context, task progress and chain summary. A run in a
+    project continues in that project; 409 while it is archived (#361).
 
     Returns 202 Accepted with::
 
@@ -590,6 +591,11 @@ def run_continue(request, run_id):
     data = req_serializer.validated_data
     user_id = request.user.id if request.user.is_authenticated else None
 
+    from zebra_agent_web.api.goals import (
+        PROJECT_REFUSALS,
+        goal_project,
+        project_refusal_status,
+    )
     from zebra_agent_web.api.identity import goal_identity_sync
 
     identity = goal_identity_sync()
@@ -605,6 +611,9 @@ def run_continue(request, run_id):
         context = await load_previous_run_context(metrics, run_id)
         if run is None or context is None:
             return None
+        project_id = await goal_project(
+            agent_engine.get_projects(), user_id, previous_run_id=run_id
+        )
         return await queue_goal(
             run.goal,
             model=data.get("model") or None,
@@ -613,10 +622,13 @@ def run_continue(request, run_id):
             identity=identity,
             previous_run_context=context,
             continuation_comment=data["comment"],
+            project_id=project_id,
         )
 
     try:
         process = async_to_sync(_continue)()
+    except PROJECT_REFUSALS as e:
+        return Response({"error": str(e)}, status=project_refusal_status(e))
     except Exception:
         logger.exception("Failed to continue run %s", run_id)
         return Response({"error": _INTERNAL_ERROR}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

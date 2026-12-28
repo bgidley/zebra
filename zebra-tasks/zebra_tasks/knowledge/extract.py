@@ -19,6 +19,7 @@ from typing import Any
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -224,7 +225,8 @@ def validate_candidates(
 class ExtractKnowledgeAction(TaskAction):
     """Extract candidate personal knowledge from a goal run with an LLM.
 
-    Skips (no LLM call) when there is no user, or no user-authored text at all.
+    Skips (no LLM call) when there is no user, no user-authored text at all, or the goal
+    runs in a project (#361: a stored fact could not be traced back to the project).
     Never writes to the knowledge store and never fails the workflow: provider
     errors and unparseable responses yield an empty candidate list.
 
@@ -329,6 +331,10 @@ class ExtractKnowledgeAction(TaskAction):
         if user_id in (None, ""):
             logger.info("ExtractKnowledgeAction: no user_id — skipping")
             return _finish([], skipped="no_user")
+
+        if context.get_process_property(PROJECT_ID_KEY) is not None:
+            logger.info("ExtractKnowledgeAction: goal runs in a project — skipping")
+            return _finish([], skipped="project")
 
         goal = _as_text(resolve_raw(context, props.get("goal", "")))
         user_inputs = _as_text(resolve_raw(context, props.get("user_inputs", "")))
