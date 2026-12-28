@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% block title %}{{ project.name }} - Zebra Agent{% endblock %}
+{% block page_title %}{{ project.name }}{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-8">
+    <div class="space-y-3">
+        <a href="{% url 'project_list' %}" class="text-sm text-muted underline underline-offset-2 hover:text-ink">All projects</a>
+        <h1 class="break-words text-xl font-semibold text-ink">{{ project.name }}</h1>
+        {% if project.topic %}<p class="whitespace-pre-wrap break-words text-muted">{{ project.topic }}</p>{% endif %}
+        <div class="flex flex-wrap items-center gap-2">
+            <a href="{% url 'project_edit' project.id %}" class="btn btn-sm">Edit project</a>
+            <form method="post" action="{% url 'project_archive' project.id %}">
+                {% csrf_token %}
+                <input type="hidden" name="archived" value="{% if project.is_archived %}0{% else %}1{% endif %}">
+                <button type="submit" class="btn btn-sm">{% if project.is_archived %}Restore project{% else %}Archive project{% endif %}</button>
+            </form>
+            <a href="{% url 'project_delete' project.id %}" class="btn btn-danger btn-sm">Delete project</a>
+        </div>
+    </div>
+
+    <section aria-labelledby="instructions-heading" class="space-y-2">
+        <h2 id="instructions-heading" class="font-medium text-ink">Instructions</h2>
+        {% if project.instructions %}
+        <div class="panel whitespace-pre-wrap break-words px-5 py-4 text-sm text-ink">{{ project.instructions }}</div>
+        {% else %}
+        <p class="text-sm text-muted">No instructions yet. Edit the project to say how Zebra should work here.</p>
+        {% endif %}
+    </section>
+
+    {% if project.is_archived %}
+    <p class="panel px-5 py-4 text-sm text-muted">This project is archived, so you cannot run goals in it. Restore it to run more.</p>
+    {% else %}
+    {% include "partials/project_goal_form.html" %}
+    {% endif %}
+
+    <section id="notes" aria-labelledby="notes-heading" class="space-y-3">
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 id="notes-heading" class="font-medium text-ink">Notes</h2>
+            <p class="font-mono text-xs text-faint" data-testid="notes-used">{{ notes_used|floatformat:"0g" }} of {{ limits.notes|floatformat:"0g" }} characters used</p>
+        </div>
+        <p class="text-sm text-muted">Zebra reads every note, as reference material, when it runs a goal here.</p>
+
+        {% if notes %}
+        <ul class="panel divide-y divide-line">
+            {% for note in notes %}
+            <li class="space-y-2 px-5 py-4">
+                <h3 class="break-words text-sm font-medium text-ink">{{ note.title|default:"Untitled note" }}</h3>
+                <div class="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-sm text-muted" tabindex="0">{{ note.text }}</div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <a href="{% url 'project_note_edit' project.id note.id %}" class="btn btn-sm">Edit note</a>
+                    <form method="post" action="{% url 'project_note_delete' project.id note.id %}"
+                          onsubmit="return confirm('Delete this note?')">
+                        {% csrf_token %}
+                        <button type="submit" class="btn btn-danger btn-sm">Delete note</button>
+                    </form>
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+
+        <details class="panel"{% if note_error or not notes %} open{% endif %}>
+            <summary class="cursor-pointer select-none px-5 py-3 text-sm font-medium text-ink">Add a note</summary>
+            <form method="post" action="{% url 'project_note_add' project.id %}" class="space-y-4 border-t border-line p-5">
+                {% csrf_token %}
+                {% include "partials/project_note_fields.html" with values=new_note %}
+                <button type="submit" class="btn">Add note</button>
+            </form>
+        </details>
+    </section>
+
+    {% include "partials/project_history.html" %}
+</div>
+{% endblock %}

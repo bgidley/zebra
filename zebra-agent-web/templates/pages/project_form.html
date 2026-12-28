@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}{% if project %}Edit project{% else %}New project{% endif %} - Zebra Agent{% endblock %}
+{% block page_title %}{% if project %}Edit project{% else %}New project{% endif %}{% endblock %}
+
+{% block content %}
+<div class="mx-auto max-w-3xl space-y-6">
+    <h1 class="text-xl font-semibold text-ink">{% if project %}Edit project{% else %}New project{% endif %}</h1>
+
+    {% if errors %}
+    <p role="alert" class="rounded-md border border-fail/40 bg-fail/15 px-4 py-3 text-sm text-ink">Nothing was saved. Fix the fields marked below; your text is still there.</p>
+    {% endif %}
+
+    <form method="post" class="panel space-y-5 p-5">
+        {% csrf_token %}
+        <div>
+            <label for="name" class="block text-sm font-medium text-ink">Name</label>
+            <input type="text" id="name" name="name" required value="{{ values.name }}"
+                   aria-describedby="name-hint{% if errors.name %} name-error{% endif %}"{% if errors.name %} aria-invalid="true"{% endif %}
+                   class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs">
+            <p id="name-hint" class="mt-1 text-xs text-faint">Up to {{ limits.name|floatformat:"0g" }} characters.</p>
+            {% if errors.name %}<p id="name-error" class="mt-1 text-sm text-fail">{{ errors.name }}</p>{% endif %}
+        </div>
+        <div>
+            <label for="topic" class="block text-sm font-medium text-ink">Topic</label>
+            <textarea id="topic" name="topic" rows="3"
+                      aria-describedby="topic-hint{% if errors.topic %} topic-error{% endif %}"{% if errors.topic %} aria-invalid="true"{% endif %}
+                      class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs resize-y">
+{{ values.topic }}</textarea>
+            <p id="topic-hint" class="mt-1 text-xs text-faint">What the project is about. Up to {{ limits.topic|floatformat:"0g" }} characters.</p>
+            {% if errors.topic %}<p id="topic-error" class="mt-1 text-sm text-fail">{{ errors.topic }}</p>{% endif %}
+        </div>
+        <div>
+            <label for="instructions" class="block text-sm font-medium text-ink">Instructions</label>
+            <textarea id="instructions" name="instructions" rows="8"
+                      aria-describedby="instructions-hint{% if errors.instructions %} instructions-error{% endif %}"{% if errors.instructions %} aria-invalid="true"{% endif %}
+                      class="mt-1 block w-full rounded-md border border-line bg-ground px-3 py-2 text-base sm:text-sm text-ink focus:outline-none focus:ring-2 focus:ring-needs resize-y">
+{{ values.instructions }}</textarea>
+            <p id="instructions-hint" class="mt-1 text-xs text-faint">How Zebra should work on goals in this project. Up to {{ limits.instructions|floatformat:"0g" }} characters.</p>
+            {% if errors.instructions %}<p id="instructions-error" class="mt-1 text-sm text-fail">{{ errors.instructions }}</p>{% endif %}
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="submit" class="btn btn-primary">{% if project %}Save changes{% else %}Create project{% endif %}</button>
+            <a href="{% if project %}{% url 'project_detail' project.id %}{% else %}{% url 'project_list' %}{% endif %}" class="btn btn-quiet">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}
