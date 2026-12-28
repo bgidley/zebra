@@ -68,6 +68,9 @@ transaction it removes the process trees (found by `ProjectGoal.process_id` and 
 user's process properties, so a crash before linking leaves nothing), their tasks, tokens, locks and events,
 the runs, workflow memories and postmortems by `run_id`, then the project rows. The ethics audit is kept, as
 for user deletion; the confirmation says so. LLM spend rows hold no text and are kept.
+Also kept, and named on the confirmation page: workflow definitions and library files written for a project
+goal (shared, #366 makes leaky ones private and deletable with the project), bug reports, dream cycle reports,
+and other goals that recalled the project's runs (#366 stops that).
 
 ### Pages
 `zebra_agent_web/api/project_views.py`, templates `pages/project_*.html`. No nav link. The project's goal

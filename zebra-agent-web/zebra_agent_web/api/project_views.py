@@ -211,7 +211,7 @@ async def _task_links(process_ids: set[str]) -> dict[str, str]:
     try:
         items = await inbox.inbox_items(engine.get_store())
     except Exception:
-        # The history still says "Waiting on you"; only the shortcut is missing.
+        # The history still says "Waiting"; only the shortcut is missing.
         logger.exception("Could not look up pending tasks for project history")
         return {}
     links: dict[str, str] = {}

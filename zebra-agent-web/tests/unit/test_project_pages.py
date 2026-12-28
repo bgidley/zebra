@@ -411,7 +411,7 @@ def test_history_shows_each_status_in_words_and_links_runs(alice, history):
     statuses = {
         "queued": "Queued",
         "running": "Running",
-        "waiting": "Waiting on you",
+        "waiting": "Waiting",
         "succeeded": "Succeeded",
         "failed": "Failed",
         "rejected": "Rejected",
@@ -457,7 +457,7 @@ def test_the_page_survives_a_failed_task_lookup(alice, history, monkeypatch):
 
     html = _html(alice.client.get(_detail(alice)))
 
-    assert "Waiting on you" in html and "Open the task" not in html
+    assert "Waiting" in html and "Open the task" not in html
 
 
 # --- notes -------------------------------------------------------------------------------
@@ -516,7 +516,8 @@ def test_delete_asks_first_and_says_what_goes(alice, deletion):
     assert 'Delete the project "Garden"?' in html
     for text in ("its notes", "its goals", "their results", "the memories"):
         assert text in html
-    assert "Ethics audit entries are kept." in html
+    assert "ethics audit entries" in html
+    assert "workflows Zebra wrote for its goals" in html
     assert deletion.calls == []
 
     response = alice.client.post(url)

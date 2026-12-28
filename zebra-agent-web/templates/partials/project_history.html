@@ -13,7 +13,7 @@
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
                 <span class="inline-flex items-center gap-1.5">
                     <span aria-hidden="true" class="state-dot{% if row.status == "running" %} state-dot-running{% elif row.status == "succeeded" %} state-dot-ok{% elif row.status == "waiting" %} state-dot-needs{% elif row.status == "failed" or row.status == "rejected" %} state-dot-fail{% endif %}"></span>
-                    <span data-testid="history-status" class="{% if row.status == "succeeded" %}text-ok{% elif row.status == "waiting" %}text-needs{% elif row.status == "failed" or row.status == "rejected" %}text-fail{% else %}text-muted{% endif %}">{% if row.status == "waiting" %}Waiting on you{% else %}{{ row.status|capfirst }}{% endif %}</span>
+                    <span data-testid="history-status" class="{% if row.status == "succeeded" %}text-ok{% elif row.status == "waiting" %}text-needs{% elif row.status == "failed" or row.status == "rejected" %}text-fail{% else %}text-muted{% endif %}">{{ row.status|capfirst }}</span>
                 </span>
                 <span>{{ row.created_at|ago }}</span>
                 {% if row.workflow_name %}<span class="break-all">{{ row.workflow_name }}</span>{% endif %}
