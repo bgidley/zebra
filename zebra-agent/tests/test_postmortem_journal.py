@@ -289,16 +289,18 @@ class TestLowRatingPostmortem:
         (process,) = await loop.engine.store.list_processes(include_completed=True)
         assert process.properties["__project_id__"] == project_id
 
-    @pytest.mark.parametrize("in_project", [True, False])
-    async def test_feedback_on_a_project_run_stays_out_of_conceptual_memory(
-        self, library, in_project
-    ):
+    @pytest.mark.parametrize("case", ["in_project", "lookup_fails", "outside"])
+    async def test_feedback_on_a_project_run_stays_out_of_conceptual_memory(self, library, case):
         """#361: the feedback is kept on the run, the shared index is not refreshed."""
         memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()
         run = await self._run(metrics)
         loop = await self._loop(library, memory, metrics)
-        if in_project:
+        if case != "outside":
             await self._in_project(loop, run)
+        if case == "lookup_fails":
+            loop.engine.extras["__project_store__"].project_for_run = AsyncMock(
+                side_effect=OSError("down")
+            )
         await memory.add_workflow_memory(
             WorkflowMemoryEntry.create(
                 workflow_name=run.workflow_name,
@@ -315,9 +317,25 @@ class TestLowRatingPostmortem:
             assert await loop.record_feedback(run.id, "Shorter lines") is True
             await asyncio.sleep(0)
 
-        assert refresh.called is not in_project
+        assert refresh.called is (case == "outside")
         entry = await memory.get_workflow_memory_by_run_id(run.id)
         assert entry.user_feedback == "Shorter lines"
+
+    async def test_low_rating_postmortem_needs_the_project_lookup(self, library, llm):
+        """Without it the postmortem could not be found when the project is deleted."""
+        memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()
+        run = await self._run(metrics)
+        loop = await self._loop(library, memory, metrics)
+        await self._in_project(loop, run)
+        loop.engine.extras["__project_store__"].project_for_run = AsyncMock(
+            side_effect=OSError("down")
+        )
+
+        await loop.record_rating(run.id, 1)
+        await asyncio.gather(*loop._background_tasks)
+
+        assert await memory.get_recent_postmortems() == []
+        assert await loop.engine.store.list_processes(include_completed=True) == []
 
     async def test_good_rating_writes_none(self, library, llm):
         memory, metrics = InMemoryMemoryStore(), InMemoryMetricsStore()

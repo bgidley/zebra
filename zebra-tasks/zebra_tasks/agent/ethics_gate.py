@@ -8,6 +8,7 @@ from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import with_previous_run
 from zebra_tasks.agent.project_context import with_project_context
+from zebra_tasks.agent.user_context import plain_goal
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -271,7 +272,10 @@ async def _write_audit(
     check_type: str,
     user_id: int | None,
 ) -> None:
-    """Best-effort write to the ethics audit store; errors are logged, never raised."""
+    """Best-effort write to the ethics audit store; errors are logged, never raised.
+
+    The audit is never deleted, so it keeps the plain goal, without project text (#361).
+    """
     audit_store = context.extras.get("__ethics_audit_store__")
     if audit_store is None:
         logger.warning("Ethics gate: __ethics_audit_store__ not available — audit entry skipped")
@@ -281,7 +285,7 @@ async def _write_audit(
 
         entry = EthicsAuditEntry(
             process_id=process_id,
-            goal=goal[:_MAX_GOAL_LEN],
+            goal=plain_goal(goal, context.process.properties)[:_MAX_GOAL_LEN],
             approved=approved,
             overall_reasoning=overall_reasoning,
             check_type=check_type,

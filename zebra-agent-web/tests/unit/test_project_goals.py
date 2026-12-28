@@ -26,9 +26,17 @@ from zebra_agent.library import WorkflowLibrary
 from zebra_agent.loop import AgentLoop
 from zebra_agent.metrics import WorkflowRun
 from zebra_agent.projects import ProjectArchivedError, ProjectNotFoundError
-from zebra_agent.storage import InMemoryMemoryStore, InMemoryMetricsStore, InMemoryProjectStore
+from zebra_agent.storage import (
+    InMemoryMemoryStore,
+    InMemoryMetricsStore,
+    InMemoryProjectStore,
+)
+from zebra_agent.storage.ethics_audit import InMemoryEthicsAuditStore
 from zebra_agent_web.api import views, web_views
 from zebra_agent_web.api.goals import queue_goal
+from zebra_agent_web.api.models import ProjectModel
+from zebra_agent_web.project_store import DjangoProjectStore
+from zebra_agent_web.storage import DjangoStore
 from zebra_tasks.agent.continuation_assessor import SYSTEM_PROMPT as CONTINUATION_PROMPT
 from zebra_tasks.agent.creator import WorkflowCreatorAction
 from zebra_tasks.agent.selector import WorkflowSelectorAction
@@ -56,6 +64,19 @@ tasks:
       prompt: "{{{{goal}}}}"
       output_key: answer
 routings: []
+"""
+
+GATED_WORKFLOW = """name: Answer
+description: Answers a goal after its own ethics check
+use_when: Any goal
+version: 1
+first_task: gate
+tasks:
+  gate:
+    name: Gate
+    action: ethics_gate
+    properties:
+      goal: "Think about: {{goal}}"
 """
 
 
@@ -130,6 +151,7 @@ async def zebra(tmp_path, llm):
     registry = IoCActionRegistry()
     registry.discover_and_register()
     engine = WorkflowEngine(InMemoryStore(), registry, extras={"__project_store__": projects})
+    engine.extras["__ethics_audit_store__"] = InMemoryEthicsAuditStore()
     library = WorkflowLibrary(tmp_path, metrics)
     loop = AgentLoop(library=library, engine=engine, metrics=metrics, memory=memory)
     identity = {"user_display_name": "", "user_identity_id": ""}
@@ -150,7 +172,13 @@ async def zebra(tmp_path, llm):
         ),
     ):
         yield SimpleNamespace(
-            engine=engine, metrics=metrics, memory=memory, projects=projects, loop=loop, llm=llm
+            engine=engine,
+            metrics=metrics,
+            memory=memory,
+            projects=projects,
+            loop=loop,
+            llm=llm,
+            library_path=tmp_path,
         )
 
 
@@ -298,6 +326,57 @@ async def test_project_goal_leaves_shared_memory_alone(zebra, path):
     assert await zebra.memory.get_conceptual_memories() == []
 
 
+async def _audit(zebra) -> list:
+    return await zebra.engine.extras["__ethics_audit_store__"].list_entries(limit=50)
+
+
+@both_paths
+async def test_ethics_audit_keeps_the_plain_goal(zebra, path):
+    """The audit is never deleted, so project text must not be in its goals."""
+    process = await _run(zebra, path, project_id=await _garden(zebra))
+
+    assert process.state == ProcessState.COMPLETE
+    entries = await _audit(zebra)
+    assert {e.goal for e in entries} == {GOAL}
+    assert "post_review" in {e.check_type for e in entries}
+
+
+@both_paths
+async def test_ethics_audit_of_a_gate_in_the_executed_workflow(zebra, path):
+    """That gate judges the goal with the project, but records it without."""
+    (zebra.library_path / "answer.yaml").write_text(GATED_WORKFLOW)
+    await _run(zebra, path, project_id=await _garden(zebra))
+
+    (judged,) = [p for _, p in zebra.llm.prompts if "Think about:" in p]
+    for text in PROJECT_TEXTS:
+        assert text in judged
+    goals = [e.goal for e in await _audit(zebra)]
+    assert f"Think about: {GOAL}" in goals
+    assert set(goals) == {GOAL, f"Think about: {GOAL}"}
+
+
+async def test_feedback_on_project_runs_never_reaches_conceptual_memory(zebra):
+    """Not when it is given, nor through a later goal with the same workflow."""
+    project_id = await _garden(zebra)
+    inside = await _run(zebra, "now", project_id=project_id)
+    outside = await _run(zebra, "now")
+    zebra.llm.prompts.clear()
+
+    assert await zebra.loop.record_feedback(inside.properties["run_id"], "SECRET feedback")
+    await asyncio.sleep(0.05)
+    assert zebra.llm.prompts == []
+    assert await zebra.loop.record_feedback(outside.properties["run_id"], "OPEN feedback")
+    await asyncio.sleep(0.05)
+    assert len(zebra.llm.prompts) == 1
+    await _run(zebra, "now")
+
+    everything = "\n".join(prompt for _, prompt in zebra.llm.prompts)
+    assert everything.count("User feedback on recent runs") >= 2
+    assert "OPEN feedback" in everything
+    learnt = [p for _, p in zebra.llm.prompts if "User feedback on recent runs" in p]
+    assert not [p for p in learnt if "SECRET feedback" in p]
+
+
 # --- refusals ----------------------------------------------------------------
 
 
@@ -353,6 +432,49 @@ async def test_project_deleted_while_the_goal_is_created(zebra, path):
         await _run(zebra, path, project_id=project_id)
 
     assert await _all_processes(zebra) == []
+
+
+@both_paths
+async def test_process_store_refuses_a_project_that_is_gone(zebra, path):
+    """The process store checks the project too, as it saves a new process."""
+    project_id = await _garden(zebra)
+    refuse = AsyncMock(side_effect=ProjectNotFoundError())
+    with (
+        patch.object(zebra.engine.store, "save_process", refuse),
+        pytest.raises(ProjectNotFoundError),
+    ):
+        await _run(zebra, path, project_id=project_id)
+    assert await _all_processes(zebra) == []
+    assert zebra.llm.prompts == []
+    assert "__progress_callback__" not in zebra.engine.extras
+
+
+async def test_queue_view_is_404_when_the_process_store_refuses(zebra):
+    project_id = await _garden(zebra)
+    refuse = AsyncMock(side_effect=ProjectNotFoundError())
+    with patch.object(zebra.engine.store, "save_process", refuse):
+        response = await _post(web_views.run_goal_queue, goal=GOAL, project_id=project_id)
+    assert response.status_code == 404
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_project_rows_deleted_before_a_queued_goal_starts(zebra):
+    """The same on the real stores: queue the goal, delete the project's rows, start it."""
+    store, projects = DjangoStore(), DjangoProjectStore()
+    zebra.engine.store = store
+    zebra.engine.extras["__project_store__"] = projects
+    project = await projects.create_project(ALICE, "Garden", TOPIC, INSTRUCTIONS)
+    process = await queue_goal(GOAL, user_id=ALICE, project_id=project.id)
+    (goal,) = await projects.list_goals(ALICE, project.id)
+    assert goal.process_id == process.id
+    await ProjectModel.objects.filter(id=project.id).adelete()
+
+    await zebra.engine.start_process(process.id)
+
+    process = await store.load_process(process.id)
+    assert process.state == ProcessState.FAILED
+    assert "project no longer exists" in process.properties["__error__"]
+    assert zebra.llm.prompts == []
 
 
 @pytest.mark.parametrize("key", ["__project_id__", "project_context"])

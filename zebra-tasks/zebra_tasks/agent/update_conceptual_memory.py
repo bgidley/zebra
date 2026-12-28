@@ -7,6 +7,7 @@ from datetime import UTC
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.project_context import shareable_feedback
 from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -178,7 +179,7 @@ class UpdateConceptualMemoryAction(TaskAction):
             ratings = [m.rating for m in wf_memories if m.rating is not None]
             avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else None
             use_count = len(wf_memories)
-            user_feedbacks = [m.user_feedback for m in wf_memories if m.user_feedback]
+            user_feedbacks = await shareable_feedback(wf_memories, context.extras)
 
             # Build LLM prompt
             status = "SUCCESS" if success else "FAILURE"

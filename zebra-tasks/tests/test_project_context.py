@@ -10,10 +10,14 @@ from zebra_agent.storage import InMemoryProjectStore
 from zebra_tasks.agent.creator import goal_exposure
 from zebra_tasks.agent.followup import with_previous_run
 from zebra_tasks.agent.leak_guard import LeakGuard
-from zebra_tasks.agent.project_context import LoadProjectContextAction, with_project_context
+from zebra_tasks.agent.project_context import (
+    LoadProjectContextAction,
+    is_project_run,
+    with_project_context,
+)
 from zebra_tasks.agent.queue_goal import QueueGoalAction
 from zebra_tasks.agent.update_conceptual_memory import UpdateConceptualMemoryAction
-from zebra_tasks.agent.user_context import copy_user_properties
+from zebra_tasks.agent.user_context import copy_user_properties, plain_goal
 from zebra_tasks.knowledge.extract import ExtractKnowledgeAction
 from zebra_tasks.knowledge.review import ReviewKnowledgeAction
 from zebra_tasks.knowledge.store_learned import StoreLearnedKnowledgeAction
@@ -244,6 +248,25 @@ async def test_queue_goal_deletes_a_process_it_cannot_link(garden, error):
     context.engine.store.delete_process.assert_awaited_once_with("proc-1")
 
 
+async def test_queue_goal_reports_a_store_that_refuses_the_process(garden):
+    """The process store itself refuses a process whose project has just gone."""
+    context = _queueing(garden)
+    context.engine.create_process = AsyncMock(side_effect=ProjectNotFoundError())
+    result = await QueueGoalAction().run(_task(goal="Next"), context)
+    assert not result.success
+    assert "Failed to queue goal" in result.error
+    assert "queue_result" not in context.process.properties
+    context.engine.store.delete_process.assert_not_called()
+
+
+async def test_a_failed_cleanup_keeps_the_reason(garden):
+    context = _queueing(garden)
+    garden.store.set_goal_process = AsyncMock(side_effect=ProjectNotFoundError("it is gone"))
+    context.engine.store.delete_process.side_effect = OSError("down")
+    result = await QueueGoalAction().run(_task(goal="Next"), context)
+    assert "it is gone" in result.error
+
+
 def test_child_processes_carry_the_project():
     target: dict = {}
     copy_user_properties({"__user_id__": ALICE, "__project_id__": "p", "goal": "g"}, target)
@@ -280,6 +303,42 @@ async def test_project_goals_skip_shared_stores_and_say_so(action, key):
     assert result.output["skipped"] == "project"
     assert context.process.properties[key]["skipped"] == "project"
     assert memory.mock_calls == [] and knowledge.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    ("user_id", "run_id", "expected"),
+    [(ALICE, "in", True), (ALICE, "out", False), (None, "in", False), (ALICE, "lost", True)],
+    ids=["in-project", "outside", "no-user", "no-record"],
+)
+async def test_is_project_run(garden, user_id, run_id, expected):
+    await garden.store.record_goal(ALICE, garden.id, "g", "in")
+    run = None if run_id == "lost" else SimpleNamespace(id=run_id, user_id=user_id)
+    metrics = MagicMock(get_run=AsyncMock(return_value=run))
+    extras = {"__project_store__": garden.store, "__metrics_store__": metrics}
+    assert await is_project_run(extras, run_id) is expected
+    assert await is_project_run({"__metrics_store__": metrics}, run_id) is False
+
+
+@pytest.mark.parametrize("broken", ["projects", "metrics"])
+async def test_is_project_run_when_the_lookup_fails(garden, broken, caplog):
+    metrics = MagicMock(get_run=AsyncMock(return_value=SimpleNamespace(user_id=ALICE)))
+    if broken == "projects":
+        garden.store.project_for_run = AsyncMock(side_effect=OSError("down"))
+    else:
+        metrics.get_run.side_effect = OSError("down")
+    extras = {"__project_store__": garden.store, "__metrics_store__": metrics}
+    assert await is_project_run(extras, "r") is True
+    assert "treated as a project run: down" in caplog.text
+
+
+def test_plain_goal():
+    properties = {"goal": "Plan\n\nproject text", "__plain_goal__": "Plan"}
+    assert plain_goal("Plan\n\nproject text", properties) == "Plan"
+    assert plain_goal("Check: Plan\n\nproject text", properties) == "Check: Plan"
+    assert plain_goal("Something else", properties) == "Something else"
+    assert plain_goal("Plan\n\nx", {"goal": "Plan\n\nx"}) == "Plan\n\nx"
+    # A sub-workflow that set its own goal inherits the key but keeps its goal.
+    assert plain_goal("Own", {"goal": "Own", "__plain_goal__": "Plan"}) == "Own"
 
 
 async def test_extraction_skip_routes_past_the_store_step():

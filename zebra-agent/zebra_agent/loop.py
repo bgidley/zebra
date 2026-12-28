@@ -21,6 +21,7 @@ from typing import Any
 
 from zebra.core.engine import WorkflowEngine
 from zebra.core.models import ProcessState, TaskState
+from zebra_tasks.agent.project_context import is_project_run, shareable_feedback
 from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.compute.sandbox import describe_contract
 from zebra_tasks.launch import create_library_process
@@ -414,7 +415,7 @@ class AgentLoop:
 
         After persisting the feedback, triggers an async conceptual memory
         refresh so the index immediately reflects the user's correction. Runs in a
-        project are left out of that index (#361).
+        project, or that may be in one, are left out of that index (#361).
 
         Returns True if a matching memory entry was found and updated.
         """
@@ -422,8 +423,7 @@ class AgentLoop:
             return False
         found = await self.memory.update_user_feedback(run_id, feedback)
         if found:
-            run = await self.metrics.get_run(run_id)
-            if run is not None and await self._project_of(run_id, run.user_id) is not None:
+            if await is_project_run(self.engine.extras, run_id):
                 logger.info("Run %s is in a project: conceptual memory not refreshed", run_id)
                 return found
             entry = await self.memory.get_workflow_memory_by_run_id(run_id)
@@ -447,7 +447,7 @@ class AgentLoop:
             ratings = [m.rating for m in wf_memories if m.rating is not None]
             avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else None
             use_count = len(wf_memories)
-            user_feedbacks = [m.user_feedback for m in wf_memories if m.user_feedback]
+            user_feedbacks = await shareable_feedback(wf_memories, self.engine.extras)
 
             existing_context = await self.memory.get_conceptual_context_for_llm()
             existing_entries = await self.memory.get_conceptual_memories(limit=50)

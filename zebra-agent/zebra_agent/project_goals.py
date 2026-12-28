@@ -30,8 +30,9 @@ async def create_goal_process(
     """Create a goal's process with *create*, recording it in its project if it has one.
 
     The goal is recorded before the process exists: that is where the project's owner and
-    archived state are checked. If the process cannot be linked afterwards (the project was
-    deleted in between), it is deleted before it starts.
+    archived state are checked. *create* may itself refuse a project that is gone
+    (``ProjectNotFoundError``); if the process cannot be linked afterwards, it is deleted
+    before it starts.
 
     Args:
         engine: The workflow engine; its extras hold the project store.
@@ -61,6 +62,9 @@ async def create_goal_process(
         await projects.set_goal_process(user_id, run_id, process.id)
     except Exception:
         logger.warning("Goal %s could not be linked to its project; deleting it", run_id)
-        await engine.store.delete_process(process.id)
+        try:
+            await engine.store.delete_process(process.id)
+        except Exception:  # keep the reason; load_project_context fails the goal if it starts
+            logger.exception("Could not delete process %s", process.id)
         raise
     return process

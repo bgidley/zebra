@@ -13,6 +13,7 @@ from typing import Any
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import plain_goal
 from zebra_tasks.agent.voice import voice_fields
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,9 @@ class RecordEthicsReviewAction(TaskAction):
 
             entry = EthicsAuditEntry(
                 process_id=task.process_id,
-                goal=str(context.get_process_property("goal", ""))[:_MAX_GOAL_LEN],
+                goal=plain_goal(
+                    str(context.get_process_property("goal", "")), context.process.properties
+                )[:_MAX_GOAL_LEN],
                 approved=review["ethical"],
                 overall_reasoning=review["overall_reasoning"][:_MAX_REASONING_LEN],
                 check_type="post_review",
