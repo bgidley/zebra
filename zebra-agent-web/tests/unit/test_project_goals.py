@@ -15,8 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import zebra_agent
+from asgiref.sync import sync_to_async
+from django.contrib.auth import get_user_model
 from django.http import HttpResponse
-from django.test import RequestFactory
+from django.test import AsyncClient, RequestFactory
+from django.urls import reverse
 from rest_framework.test import APIRequestFactory, force_authenticate
 from zebra.core.engine import WorkflowEngine
 from zebra.core.models import ProcessState
@@ -34,7 +37,10 @@ from zebra_agent.storage import (
 from zebra_agent.storage.ethics_audit import InMemoryEthicsAuditStore
 from zebra_agent_web.api import views, web_views
 from zebra_agent_web.api.goals import queue_goal
-from zebra_agent_web.api.models import ProjectModel
+from zebra_agent_web.api.identity import set_identity_sync
+from zebra_agent_web.api.models import ProcessInstanceModel, ProjectModel, WorkflowRunModel
+from zebra_agent_web.memory_store import DjangoMemoryStore
+from zebra_agent_web.metrics_store import DjangoMetricsStore
 from zebra_agent_web.project_store import DjangoProjectStore
 from zebra_agent_web.storage import DjangoStore
 from zebra_tasks.agent.continuation_assessor import SYSTEM_PROMPT as CONTINUATION_PROMPT
@@ -650,3 +656,102 @@ async def test_follow_up_cannot_move_a_run_to_another_project(zebra, view):
 
     assert response.status_code == 409
     assert await _all_processes(zebra) == []
+
+
+# --- the pages, goal views, history and deletion together over the Django stores ---
+
+
+class RejectingLLM(ScriptedLLM):
+    """Refuses every goal at the ethics input gate."""
+
+    async def complete(self, messages, **kwargs):
+        response = await super().complete(messages, **kwargs)
+        if self.prompts[-1][0] == "input_gate":
+            response.content = json.dumps({"approved": False, "overall_reasoning": "Not this"})
+        return response
+
+
+@pytest.fixture
+async def site(tmp_path, request):
+    """The project pages and goal views over the Django stores, signed in."""
+    llm = getattr(request, "param", ScriptedLLM)()
+    previous = set_llm_factory(lambda model: llm)
+    (tmp_path / "agent_main_loop.yaml").write_text(MAIN_LOOP.read_text())
+    (tmp_path / "answer.yaml").write_text(WORKFLOW.format(name="Answer"))
+    store, metrics, projects = DjangoStore(), DjangoMetricsStore(), DjangoProjectStore()
+    registry = IoCActionRegistry()
+    registry.discover_and_register()
+    engine = WorkflowEngine(store, registry, extras={"__project_store__": projects})
+    engine.extras["__ethics_audit_store__"] = InMemoryEthicsAuditStore()
+    library = WorkflowLibrary(tmp_path, metrics)
+    AgentLoop(library=library, engine=engine, metrics=metrics, memory=DjangoMemoryStore())
+    await sync_to_async(set_identity_sync)("Test User")
+    user = await get_user_model().objects.acreate_user(username="alice", password="x")
+    client = AsyncClient()
+    await client.aforce_login(user)
+    api = "zebra_agent_web.api."
+    with (
+        patch(api + "agent_engine.ensure_initialized", AsyncMock()),
+        patch(api + "engine.ensure_initialized", AsyncMock()),
+        patch(api + "agent_engine.get_library", return_value=library),
+        patch(api + "agent_engine.get_metrics", return_value=metrics),
+        patch(api + "agent_engine.get_projects", return_value=projects),
+        patch(api + "engine.get_engine", return_value=engine),
+        patch(api + "engine.get_store", return_value=store),
+    ):
+        yield SimpleNamespace(client=client, engine=engine, llm=llm)
+    set_llm_factory(previous)
+
+
+async def _queue_goal(site) -> tuple[str, str]:
+    """Make a project with a note through its forms and queue a goal; return its URL and process."""
+    created = await site.client.post(
+        reverse("project_create"),
+        {"name": "Garden", "topic": "Vegetables", "instructions": "Use metric units"},
+    )
+    url = created["Location"]
+    project_id = (await ProjectModel.objects.aget()).id
+    note = {"title": "Soil", "text": "The soil is clay"}
+    assert (
+        await site.client.post(reverse("project_note_add", args=[project_id]), note)
+    ).status_code == 302
+    queued = await site.client.post(
+        reverse("run_goal_queue"), {"goal": "Plan the beds", "project_id": project_id}
+    )
+    assert queued.status_code == 200, queued.content
+    return url, (await ProcessInstanceModel.objects.aget()).id
+
+
+async def _status(site, url: str) -> str:
+    html = (await site.client.get(url)).content.decode()
+    return html.split('data-testid="history-status"')[1].split(">")[1].split("<")[0]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_queue_run_and_delete_from_the_pages(site):
+    url, process_id = await _queue_goal(site)
+    assert await _status(site, url) == "Queued"
+
+    await site.engine.start_process(process_id)
+
+    assert await _status(site, url) == "Succeeded"
+    (prompt,) = site.llm.sent("execute")
+    assert "Use metric units" in prompt and "The soil is clay" in prompt
+
+    deleted = await site.client.post(f"{url}delete/")
+
+    assert deleted.status_code == 302
+    assert (await site.client.get(url)).status_code == 404
+    for model in (ProjectModel, ProcessInstanceModel, WorkflowRunModel):
+        assert await model.objects.acount() == 0
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("site", [RejectingLLM], indirect=True)
+async def test_a_goal_the_ethics_gate_refuses_shows_as_rejected(site):
+    url, process_id = await _queue_goal(site)
+
+    await site.engine.start_process(process_id)
+
+    assert await _status(site, url) == "Rejected"
+    assert site.llm.sent("execute") == []

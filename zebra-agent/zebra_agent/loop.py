@@ -30,7 +30,7 @@ from zebra_agent.human_tasks import find_pending_human_task
 from zebra_agent.library import WorkflowLibrary, list_goal_workflows
 from zebra_agent.metrics import record_run_totals
 from zebra_agent.postmortem import LOW_RATING_MAX, postmortem_failed_goal, start_postmortem
-from zebra_agent.project_goals import PROJECT_STORE_KEY, create_goal_process
+from zebra_agent.project_goals import create_goal_process
 from zebra_agent.storage.interfaces import (
     MemoryStore,
     MetricsStore,
@@ -376,13 +376,6 @@ class AgentLoop:
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
 
-    async def _project_of(self, run_id: str, user_id: int | None) -> str | None:
-        """The project a run belongs to (#361), or None."""
-        projects = self.engine.extras.get(PROJECT_STORE_KEY)
-        if projects is None or user_id is None:
-            return None
-        return await projects.project_for_run(user_id, run_id)
-
     async def _low_rating_postmortem(self, run_id: str, rating: int) -> None:
         """Write a ``low_rating`` postmortem for a run, with the user's feedback."""
         try:
@@ -390,7 +383,6 @@ class AgentLoop:
             if run is None or await self.memory.get_postmortem_by_run_id(run_id) is not None:
                 return
             memory_entry = await self.memory.get_workflow_memory_by_run_id(run_id)
-            project_id = await self._project_of(run_id, run.user_id)
         except Exception as e:  # noqa: BLE001 - advisory
             logger.warning("Low-rating postmortem for %s skipped: %s", run_id, e)
             return
@@ -406,7 +398,6 @@ class AgentLoop:
             user_feedback=memory_entry.user_feedback if memory_entry else "",
             source_properties={
                 "__user_id__": run.user_id,
-                PROJECT_ID_KEY: project_id,
             },
         )
 
