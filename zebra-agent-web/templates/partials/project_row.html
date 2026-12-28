@@ -1,0 +1,7 @@
+{% load format_tags %}<li>
+    <a href="{% url 'project_detail' project.id %}" class="block px-5 py-3 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-needs">
+        <span class="block break-words font-medium text-ink">{{ project.name }}</span>
+        {% if project.topic %}<span class="block break-words text-sm text-muted">{{ project.topic|truncatechars:160 }}</span>{% endif %}
+        <span class="block text-xs text-faint">{% if project.is_archived %}Archived {{ project.archived_at|ago }}{% else %}Created {{ project.created_at|ago }}{% endif %}</span>
+    </a>
+</li>

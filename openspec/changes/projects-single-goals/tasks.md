@@ -17,7 +17,7 @@
 - [ ] 4.2 Export and user-data deletion
 
 ## 5. Pages (E)
-- [ ] 5.1 List, create, edit, archive, delete, notes, project page with goal form and history
+- [x] 5.1 List, create, edit, archive, delete, notes, project page with goal form and history
 
 ## 6. Delivery
 - [ ] 6.1 Independent review of the combined diff
