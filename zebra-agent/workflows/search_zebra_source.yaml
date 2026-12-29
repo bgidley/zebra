@@ -3,7 +3,8 @@ description: "Search Zebra's own deployed source code for a regex; returns path:
 tags: ["code", "source", "search"]
 use_when: "You need to find where something is defined or used in Zebra's own codebase."
 # v3 (#285): brace alternatives in glob, documented. Replaces the installed v2.
-version: 3
+# v5 (#361): no change to the steps. Dream copy v4 failed on a python_exec syntax error.
+version: 5
 first_task: search
 result_key: source
 # Requires a pattern, so it is a tool for llm_agent and never selected for a goal (#190).

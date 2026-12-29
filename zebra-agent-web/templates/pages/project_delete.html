@@ -8,7 +8,7 @@
     <h1 class="break-words text-xl font-semibold text-ink">Delete the project "{{ project.name }}"?</h1>
 
     {% if busy %}
-    <p role="alert" class="rounded-md border border-needs/40 bg-needs/15 px-4 py-3 text-sm text-ink">Nothing was deleted. A goal in this project is still running or waiting on you. Let it finish, or answer it, then delete the project.</p>
+    <p role="alert" class="rounded-md border border-needs/40 bg-needs/15 px-4 py-3 text-sm text-ink">Nothing was deleted. A goal in this project is still running or waiting on you, or one you stopped is still finishing. Let it finish or answer it, or try again in a few minutes.</p>
     {% endif %}
 
     <div class="panel space-y-3 p-5 text-sm text-ink">
@@ -22,6 +22,7 @@
         <p>Some things stay, and may still mention this project:</p>
         <ul class="list-disc space-y-1 pl-5">
             <li>workflows Zebra wrote for its goals, which other goals can use; you can delete them from the <a href="{% url 'workflow_library' %}" class="underline underline-offset-2">workflow library</a></li>
+            <li>anything a workflow saved to your knowledge on purpose</li>
             <li>ethics audit entries, which are never deleted</li>
             <li>bug reports, dream cycle reports and other goals that looked back at its runs</li>
         </ul>
