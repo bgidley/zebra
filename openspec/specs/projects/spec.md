@@ -1,7 +1,8 @@
 # projects Specification
 
 ## Purpose
-TBD - created by archiving change projects-single-goals. Update Purpose after archive.
+A project is one user's workspace for a topic: standing instructions, notes and the goals run in it. This
+spec covers who can reach a project, how its text reaches a goal, its history, and its deletion.
 
 ## Requirements
 

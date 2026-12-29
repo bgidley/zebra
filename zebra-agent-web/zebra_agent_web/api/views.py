@@ -594,6 +594,7 @@ def run_continue(request, run_id):
     from zebra_agent_web.api.goals import (
         PROJECT_REFUSALS,
         goal_project,
+        project_refusal_message,
         project_refusal_status,
     )
     from zebra_agent_web.api.identity import goal_identity_sync
@@ -628,7 +629,7 @@ def run_continue(request, run_id):
     try:
         process = async_to_sync(_continue)()
     except PROJECT_REFUSALS as e:
-        return Response({"error": str(e)}, status=project_refusal_status(e))
+        return Response({"error": project_refusal_message(e)}, status=project_refusal_status(e))
     except Exception:
         logger.exception("Failed to continue run %s", run_id)
         return Response({"error": _INTERNAL_ERROR}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

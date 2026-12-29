@@ -38,6 +38,15 @@ def project_refusal_status(error: Exception) -> int:
     return 404 if isinstance(error, ProjectNotFoundError) else 409
 
 
+def project_refusal_message(error: Exception) -> str:
+    """What to tell the user about one of ``PROJECT_REFUSALS``: fixed text, not the exception's."""
+    if isinstance(error, ProjectNotFoundError):
+        return "Project not found"
+    if isinstance(error, ProjectArchivedError):
+        return "The project is archived; restore it to run goals in it"
+    return "The previous run belongs to a different project"
+
+
 async def goal_project(
     projects: ProjectStore,
     user_id: int | None,

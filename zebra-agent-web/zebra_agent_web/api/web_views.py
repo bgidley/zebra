@@ -611,9 +611,11 @@ async def _goal_project(
 
 def _project_refusal(error: Exception) -> HttpResponse:
     """404 for a project that is not the user's, 409 for one that takes no goals (#361)."""
-    from zebra_agent_web.api.goals import project_refusal_status
+    from zebra_agent_web.api.goals import project_refusal_message, project_refusal_status
 
-    return HttpResponse(escape(str(error)), status=project_refusal_status(error))
+    return HttpResponse(
+        escape(project_refusal_message(error)), status=project_refusal_status(error)
+    )
 
 
 def _queued_html(process_id: str, priority: int, deadline: str | None) -> str:
