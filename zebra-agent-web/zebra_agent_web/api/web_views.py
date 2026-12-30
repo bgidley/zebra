@@ -31,7 +31,9 @@ from zebra_agent.metrics import WorkflowRun
 from zebra_tasks.agent.followup import load_previous_run_context
 
 from zebra_agent_web.api import agent_engine, engine, manual_review
+from zebra_agent_web.api.bulk_tasks import repeated_questions
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.task_schema import task_schema as _task_schema
 from zebra_agent_web.api.thoughts import recent_thoughts, thoughts_for_process
 
 logger = logging.getLogger(__name__)
@@ -2205,7 +2207,20 @@ async def pending_tasks(request):
     except Exception:
         logger.warning("Could not load the tasks inbox", exc_info=True)
         error = True
-    return render(request, "pages/tasks_inbox.html", {"items": items, "error": error})
+    context = {
+        "items": items,
+        "error": error,
+        "questions": repeated_questions(items),
+        "answering": _count_param(request, "answering"),
+        "cleared": _count_param(request, "cleared"),
+    }
+    return render(request, "pages/tasks_inbox.html", context)
+
+
+def _count_param(request, name: str) -> int:
+    """A count passed back to the inbox by a bulk action (#372); 0 when absent or odd."""
+    value = request.GET.get(name, "")
+    return int(value) if value.isascii() and value.isdigit() and len(value) < 5 else 0
 
 
 async def nav_needs_you(request):
@@ -2226,51 +2241,6 @@ async def nav_needs_you(request):
 # =============================================================================
 # Human Tasks
 # =============================================================================
-
-
-def _resolve_schema_defaults(schema: dict, process_properties: dict) -> dict:
-    """Resolve {{template}} variables in a task schema's display text.
-
-    Titles, descriptions and string defaults, at the top level and per field, are filled
-    from the process properties before the form is rendered (``zebra.forms``).
-    """
-    from zebra.forms import resolve_schema_templates
-
-    return resolve_schema_templates(schema, process_properties)
-
-
-def _task_schema(task_def, process_properties: dict) -> dict:
-    """The JSON Schema a human task renders and validates against.
-
-    Resolves a runtime ``{{reference}}`` schema (#179), falls back to a single
-    response field when there is none, and resolves ``{{template}}`` defaults.
-    """
-    from zebra.forms import resolve_task_schema
-
-    schema = resolve_task_schema(task_def.properties.get("schema"), process_properties)
-    if not schema:
-        schema = _fallback_schema(task_def.name)
-    return _resolve_schema_defaults(schema, process_properties)
-
-
-def _fallback_schema(task_name: str) -> dict:
-    """Build a fallback schema for tasks without a JSON Schema definition.
-
-    Used by both human_task_form and human_task_submit so the same schema
-    is rendered and validated consistently.
-    """
-    return {
-        "type": "object",
-        "title": task_name,
-        "required": ["response"],
-        "properties": {
-            "response": {
-                "type": "string",
-                "title": "Response",
-                "format": "multiline",
-            },
-        },
-    }
 
 
 async def human_task_form(request, task_id):

@@ -14,9 +14,9 @@ from zebra.core.models import (
     TaskInstance,
     TaskState,
 )
+from zebra.forms import resolve_schema_templates as _resolve_schema_defaults
 from zebra.storage.memory import InMemoryStore
 from zebra_agent_web.api.inbox import inbox_items
-from zebra_agent_web.api.web_views import _resolve_schema_defaults
 
 OFFER_TITLE = "Offer {{offer.name}} to the public Commons?"
 
