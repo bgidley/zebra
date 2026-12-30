@@ -1,0 +1,6 @@
+- [x] 1.1 Refuse unknown routing conditions on save
+- [x] 1.2 Refuse `globals()` / `locals()` in `python_exec` code on save
+- [x] 1.3 Run `python_exec` code in one namespace
+- [x] 1.4 State the rules in the sandbox contract and creator prompt
+- [x] 2.1 Ship Daily News Reading v12
+- [x] 3.1 Tests, as-is and AGENTS updates

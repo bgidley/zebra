@@ -398,7 +398,8 @@ The Dream Cycle can be triggered explicitly via:
 Never hand-write which modules `python_exec` allows in a prompt: use `{{python_sandbox}}`
 (contract in `zebra_tasks/compute/sandbox.py`, set in `engine.extras["__python_sandbox__"]` by
 `AgentLoop` and the web engine factory; a new engine factory must set it too). `save()` refuses
-literal `python_exec` code that breaks the contract (#323).
+literal `python_exec` code that breaks the contract (#323), any `globals()` / `locals()` in it, and
+any routing `condition` that is not a registered condition name (no expressions, #373).
 
 ### Add a New Built-in Workflow
 
