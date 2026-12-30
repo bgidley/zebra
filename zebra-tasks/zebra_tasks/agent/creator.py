@@ -364,6 +364,8 @@ routings:
   `name`. Only human tasks (auto: false) can pick a route: each route name is
   shown to the user as a button. Never put `route_name` routings after an
   automated task such as `llm_call`; they will never fire and the workflow fails.
+- `route_name` is the only condition. Expressions such as `x.status == 'ok'` are not
+  supported and the workflow is refused; let the next task handle each case instead.
 - A task with no outgoing routings ends the workflow.
 
 """

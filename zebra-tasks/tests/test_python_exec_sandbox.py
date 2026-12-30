@@ -229,3 +229,25 @@ class TestFailureMessage:
 
 def test_module_exports():
     assert sandbox.PRELOADED == ("math", "json", "datetime", "re", "random")
+
+
+class TestOneNamespace:
+    """#373: functions and comprehensions see the code's own top-level names."""
+
+    async def test_functions_and_generators_see_top_level_names(self):
+        code = """
+by_id = {s["id"]: s for s in props["stories"]}
+def depth(n):
+    return 0 if n == 0 else 1 + depth(n - 1)
+def known(i):
+    return i in by_id
+result = [all(i in by_id for i in ["a", "b"]), known("a"), depth(3)]
+"""
+        result, context = await _run(code, {"stories": [{"id": "a"}, {"id": "b"}]})
+        assert result.success, result.error
+        assert context.process.properties["result"] == [True, True, 3]
+
+    async def test_no_result_is_none(self):
+        result, _ = await _run("x = 1")
+        assert result.success
+        assert result.output["result"] is None
