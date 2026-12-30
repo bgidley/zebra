@@ -13,22 +13,48 @@ Context:
   items - inbox_items() dicts: id, kind ("human" | "review"), task_name, title,
           goal, run_id, root_process_id, workflow_name, waiting_since,
           execution_attempt (review only)
+          question (human only; its key groups tasks that ask the same)
+  questions - repeated_questions(): key, title, count of questions asked more than once
+  answering, cleared - how many tasks a bulk action just handled (#372)
   error - true when the inbox could not be loaded
 {% endcomment %}
-<div class="space-y-6">
+<div class="space-y-6" x-data="taskInbox()">
     <div>
         <h1 class="text-2xl font-bold text-ink">Tasks</h1>
         <p class="text-gray-400 mt-1">Things I'm waiting on you for, oldest first. Goals and their progress are under <a href="/activity/" class="text-muted hover:text-ink underline">Activity</a>.</p>
     </div>
 
+    {% if answering or cleared %}
+    <div class="panel px-5 py-3 text-sm text-ink" role="status" data-testid="bulk-notice">
+        {% if answering %}Sending your answer to {{ answering }} task{{ answering|pluralize }}. Their goals carry on in the background, a few at a time; a task I can't answer comes back here.{% endif %}
+        {% if cleared %}Cleared {{ cleared }} task{{ cleared|pluralize }}.{% endif %}
+    </div>
+    {% endif %}
+
     {% if error %}
     <div class="panel px-5 py-4 text-sm text-fail" data-testid="inbox-error">Tasks could not be loaded. Try again in a moment.</div>
     {% elif items %}
     <section class="panel divide-y divide-line" data-testid="inbox" aria-label="Waiting on you">
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2 px-5 py-3 text-sm">
+            <label class="flex items-center gap-3 text-ink cursor-pointer">
+                <input type="checkbox" autocomplete="off" class="rounded" data-testid="select-all"
+                       :checked="selected.length > 0 && selected.length === boxes().length"
+                       @change="selected = $event.target.checked ? boxes().map(b => b.value) : []">
+                Select all
+            </label>
+            {% for q in questions %}
+            <button type="button" class="text-muted hover:text-ink underline" data-select-question="{{ q.key }}"
+                    @click="selected = boxes().filter(b => b.dataset.question === '{{ q.key }}').map(b => b.value)">Select {{ q.count }} &times; {{ q.title|truncatechars:60 }}</button>
+            {% endfor %}
+        </div>
         {% for item in items %}
         <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
              data-inbox-item="{{ item.id }}" data-kind="{{ item.kind }}"{% if item.kind == "review" %} data-review-task="{{ item.id }}"{% endif %}>
             <div class="min-w-0 flex items-start gap-3">
+                <input type="checkbox" name="bulk_task_ids" value="{{ item.id }}" form="bulk-form"
+                       autocomplete="off" x-model="selected" class="mt-1 rounded"
+                       data-question="{% if item.kind == "human" and not item.owner_only %}{{ item.question.key }}{% endif %}"
+                       aria-label="Select {{ item.title|default:item.task_name }}: {{ item.goal|truncatechars:60 }}">
                 <span class="mt-1.5">{% include "components/state_dot.html" with state="needs" %}</span>
                 <div class="min-w-0">
                     <p class="truncate text-ink">
@@ -63,6 +89,20 @@ Context:
             </div>
         </div>
         {% endfor %}
+        <form id="bulk-form" method="get" action="{% url 'bulk_answer' %}" x-show="selected.length" x-cloak
+              class="sticky bottom-0 border-t border-line flex flex-wrap items-center justify-between gap-3 rounded-b-[10px] bg-surface px-5 py-3"
+              data-testid="bulk-bar">
+            <p class="text-sm text-muted">
+                <span class="text-ink" x-text="selected.length + ' selected'"></span><span x-show="!sameQuestion()">. To answer together, select tasks that ask the same question.</span>
+            </p>
+            <div class="flex items-center gap-2">
+                <button type="submit" class="btn btn-sm btn-primary disabled:opacity-50" :disabled="!sameQuestion()">Answer together</button>
+                <button type="button" class="btn btn-sm btn-danger"
+                        hx-post="{% url 'bulk_clear' %}" hx-include="#bulk-form"
+                        hx-disabled-elt="this"
+                        hx-confirm="Clear the selected tasks? Their goals will be stopped. This can't be undone.">Clear</button>
+            </div>
+        </form>
     </section>
     {% else %}
     <div class="panel px-5 py-10 text-center" data-testid="inbox-empty">
@@ -71,4 +111,22 @@ Context:
     </div>
     {% endif %}
 </div>
+
+<script>
+function taskInbox() {
+    return {
+        selected: [],
+        // A row's checkbox goes away when Retry or Fail replaces the row
+        boxes() { return [...document.querySelectorAll('input[name="bulk_task_ids"]')]; },
+        sameQuestion() {
+            const asked = new Set(this.boxes().filter(b => this.selected.includes(b.value)).map(b => b.dataset.question));
+            return asked.size === 1 && !asked.has('');
+        },
+        init() {
+            // The notice is for the action just taken, not for a reload
+            if (location.search) history.replaceState(null, '', location.pathname);
+        },
+    };
+}
+</script>
 {% endblock %}
