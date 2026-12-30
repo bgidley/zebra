@@ -1,7 +1,7 @@
 # tasks-inbox Specification
 
 ## Purpose
-TBD - created by archiving change tasks-inbox. Update Purpose after archive.
+One place to see everything waiting on a person, and to answer or clear it, one task at a time or several at once.
 
 ## Requirements
 
