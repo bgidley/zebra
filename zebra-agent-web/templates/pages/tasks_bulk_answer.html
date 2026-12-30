@@ -10,7 +10,8 @@ One form for several tasks that ask the same question (#372).
 
 Context:
   mixed - true when the selection asks different questions; nothing else is set
-  items - inbox items, plus description and details (their read-only FormFields)
+  items - inbox items, plus description, details (their read-only FormFields) and
+          prior_outputs (what earlier tasks produced, by name)
   title, form, routes - the shared question; only its editable fields
   field_errors, submitted_values, route_error - after an invalid answer
 {% endcomment %}
@@ -35,7 +36,7 @@ Context:
     <section class="panel divide-y divide-line" aria-label="Tasks this answers">
         {% for item in items %}
         <details class="px-5 py-3" data-bulk-item="{{ item.id }}">
-            <summary class="cursor-pointer text-sm text-ink">{{ item.goal|truncatechars:100 }}
+            <summary class="cursor-pointer text-sm text-ink">{% if item.title and item.title != title %}<span class="font-medium">{{ item.title }}</span> · {% endif %}{{ item.goal|truncatechars:100 }}
                 <span class="text-xs text-faint">asked <time datetime="{{ item.waiting_since|date:'c' }}">{{ item.waiting_since|ago }}</time></span>
             </summary>
             <div class="mt-3 space-y-3 text-sm">
@@ -44,6 +45,12 @@ Context:
                 <div>
                     <p class="text-xs text-faint">{{ field.title }}</p>
                     <div class="md-body overflow-x-auto">{{ field.default|default_if_none:""|markdown }}</div>
+                </div>
+                {% endfor %}
+                {% for label, value in item.prior_outputs.items %}
+                <div>
+                    <p class="text-xs text-faint">{{ label }}</p>
+                    <div class="md-body overflow-auto max-h-[32rem]">{{ value|markdown }}</div>
                 </div>
                 {% endfor %}
                 <a href="{% url 'human_task_form' task_id=item.id %}" class="text-muted hover:text-ink underline">Open this task on its own</a>
