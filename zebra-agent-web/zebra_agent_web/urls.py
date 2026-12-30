@@ -11,6 +11,7 @@ This is an agent-only web application with simplified URL structure:
 from django.urls import include, path
 
 from zebra_agent_web.api import (
+    bulk_task_views,
     commons_views,
     onboarding_wizard_views,
     project_views,
@@ -128,6 +129,8 @@ urlpatterns = [
         name="bulk_cancel_processes",
     ),
     # Human Tasks (form pages still accessible directly)
+    path("tasks/bulk/answer/", bulk_task_views.bulk_answer, name="bulk_answer"),
+    path("tasks/bulk/clear/", bulk_task_views.bulk_clear, name="bulk_clear"),
     path("tasks/<str:task_id>/", web_views.human_task_form, name="human_task_form"),
     path("tasks/<str:task_id>/submit/", web_views.human_task_submit, name="human_task_submit"),
     # Tasks flagged for manual review by recovery (#130)

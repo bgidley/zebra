@@ -1,0 +1,4 @@
+- [x] 1. `api/bulk_tasks.py`: question key, answer, clear; `manual_review.fail_run`
+- [x] 2. Inbox checkboxes and action bar, answer page, routes
+- [x] 3. Tests, and a check in a real browser
+- [x] 4. `specs/zebra-as-is.md`, web `AGENTS.md`

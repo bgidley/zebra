@@ -134,19 +134,25 @@ async def fail_review_task(
         f"Task {task.task_definition_id} ({task.id}) was failed by a user after manual "
         "review of an interrupted run"
     )
+    failed = await fail_run(wf_engine, task.process_id, reason)
+    logger.info("Manual review failed task %s; failed processes %s", task_id, failed)
+    return failed
+
+
+async def fail_run(wf_engine: WorkflowEngine, process_id: str, reason: str) -> list[str]:
+    """Fail a process and every unfinished ancestor; returns the IDs that were failed."""
     failed: list[str] = []
-    process_id: str | None = task.process_id
+    current: str | None = process_id
     seen: set[str] = set()
-    while process_id and process_id not in seen:
-        seen.add(process_id)
-        process = await wf_engine.store.load_process(process_id)
+    while current and current not in seen:
+        seen.add(current)
+        process = await wf_engine.store.load_process(current)
         if process is None:
             break
         if process.state not in _TERMINAL:
             await wf_engine.fail_process(process.id, reason)
             failed.append(process.id)
-        process_id = process.parent_process_id
-    logger.info("Manual review failed task %s; failed processes %s", task_id, failed)
+        current = process.parent_process_id
     return failed
 
 

@@ -17,11 +17,17 @@ from zebra.forms import is_human_task, resolve_task_schema, resolve_template_tex
 from zebra.storage.base import StateStore
 
 from zebra_agent_web.api import manual_review
+from zebra_agent_web.api.commons_import import owner_only
 from zebra_agent_web.api.ownership import Viewer
+from zebra_agent_web.api.question import question_for
 
 logger = logging.getLogger(__name__)
 
 _FINISHED = {ProcessState.COMPLETE, ProcessState.FAILED}
+
+# Tasks whose answer is being sent in the background (#372, ``api.bulk_tasks``). They no
+# longer wait on anyone; one that could not be answered is still READY and is listed again.
+answering: set[str] = set()
 
 
 async def _context(viewer: Viewer, process: ProcessInstance) -> dict:
@@ -58,11 +64,14 @@ async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
     ``title`` (form title, human items only), ``process_id``, ``root_process_id``,
     ``run_id``, ``goal``, ``workflow_name``, ``waiting_since`` and ``goal_is_mine``
     (False for an ``owner_only`` task on another user's goal, whose pages the owner may
-    not open); review items also have ``execution_attempt``.
+    not open). Human items also have ``owner_only`` and ``question``
+    (``api.question.Question``); review items ``execution_attempt``.
     """
     items: list[dict] = []
 
     for task in await store.get_ready_tasks():
+        if task.id in answering:
+            continue
         process = await viewer.load_process(task.process_id)
         if process is None or process.state in _FINISHED:
             continue
@@ -83,6 +92,8 @@ async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
                 "title": resolve_template_text(title, props) if isinstance(title, str) else "",
                 "process_id": process.id,
                 "waiting_since": task.created_at,
+                "owner_only": owner_only(task_def),
+                "question": question_for(definition, task_def, props),
                 **await _context(viewer, process),
             }
         )

@@ -65,6 +65,8 @@ This file provides coding agent guidelines specific to the `zebra-agent-web` pac
 | `zebra_agent_web/api/manual_review.py` | Find / retry / fail tasks flagged `__requires_manual_review__` by recovery (#130) |
 | `zebra_agent_web/api/ownership.py` | Who may see and act on a task, process or run (#370). `viewer = await viewer_for(request.user, store)`, then `viewer.process(id)` / `task(id)` / `run(metrics, id)` / `run_root(run_id)` (None = missing or not theirs: answer both with the same 404), `viewer.own(processes)` for lists. A process belongs to its root process's user; no user = the Zebra's owner (`commons_identity.is_owner`); `owner_only` tasks are open to the owner on anyone's goal. Every view or API route taking a task, process or run id must use it, never `store.load_task` / `load_process` directly; a new route must be added to `tests/unit/test_process_ownership.py`, which reads the URL config |
 | `zebra_agent_web/api/inbox.py` | Tasks inbox read model (#217): `inbox_items(store, viewer)`: what waits on that viewer (#370), READY human tasks on unfinished processes plus review-flagged tasks, oldest first, with goal / run / workflow from the root process. Feeds `/tasks/` (`pages/tasks_inbox.html`), the nav badge and the dashboard Needs-you strip |
+| `zebra_agent_web/api/bulk_tasks.py` / `bulk_task_views.py` / `question.py` | Answer or clear several inbox tasks at once (#372): `question_for()` gives each inbox item a `Question` whose `key` is equal when one answer means the same for both (editable fields, prefilled values, routes); `start_answers()` runs in the background, 3 goals at a time, with `inbox.answering` hiding tasks meanwhile; `clear()` fails the run (`manual_review.fail_run`). Both take `inbox_items` dicts, never raw ids, so they reach only what waits on the viewer; clearing skips another user's goal (#370). Template `pages/tasks_bulk_answer.html` |
+| `zebra_agent_web/api/task_schema.py` | `task_schema(task_def, props)`: the resolved JSON Schema a human task renders and validates against |
 | `zebra_agent_web/api/management/commands/run_workflow.py` | `manage.py run_workflow <name> --input-file -` runs a named workflow directly (default tier medium); `--status <process_id>` reports on it; JSON out, exit 1 on failure. Used by `scripts/zebra-outcome-review.sh` (#190) |
 | `zebra_agent_web/api/management/commands/smoke_session.py` | `manage.py smoke_session [--username smoke] [--minutes 15]` prints a short-lived session key; the post-deploy `smoke` job exports it as `ZEBRA_SMOKE_SESSION` so logged-in pages (dashboard, `/tasks/`, budget) are smoke-tested (#218) |
 | `zebra_agent_web/api/management/commands/replay_process.py` | `manage.py replay_process <process_id> [--live STEP]... [--definition FILE] [--continue-live]` replays a finished process from its recording (#170); JSON out, exit 1 if it cannot start |
@@ -576,7 +578,7 @@ diagram.refresh(); // Manual refresh
 
 ### Human Task Forms (`zebra.forms` + Template Tags)
 
-The web UI renders human task forms from JSON Schema definitions stored in `task_def.properties.schema`. It may also be a `"{{reference}}"` to a schema generated at runtime, resolved by `_task_schema()` via `zebra.forms.resolve_task_schema()` (#179). The form system has two layers:
+The web UI renders human task forms from JSON Schema definitions stored in `task_def.properties.schema`. It may also be a `"{{reference}}"` to a schema generated at runtime, resolved by `api/task_schema.py` `task_schema()` via `zebra.forms.resolve_task_schema()` (#179). The form system has two layers:
 
 **Server-side form model** (`zebra.forms` in `zebra-py`):
 - `schema_to_form(schema)` converts JSON Schema to `FormSchema` (list of `FormField` dataclasses)
@@ -588,7 +590,7 @@ The web UI renders human task forms from JSON Schema definitions stored in `task
 - Supports: text, textarea, number, select, checkbox, multiselect, email, url, date inputs
 - Shows per-field validation errors, required markers, descriptions, placeholders
 - `readOnly` string fields and prior task outputs render markdown server-side via the `|markdown` filter (`markdown_tags.py`), styled by the shared `.md-body` class in `static/css/src/app.css`; read-only panels grow with their content (no inner vertical scroll)
-- Schema `default`s resolve `{{key}}`, `{{task_id.output}}` and `{{key.field.subfield}}` (keys of a dict property, any depth, #98) via `_resolve_schema_defaults`; a task with `show_prior_outputs: false` hides earlier tasks' outputs (#215)
+- Schema `default`s resolve `{{key}}`, `{{task_id.output}}` and `{{key.field.subfield}}` (keys of a dict property, any depth, #98) via `zebra.forms.resolve_schema_templates`; a task with `show_prior_outputs: false` hides earlier tasks' outputs (#215)
 
 **Templates:**
 - `partials/human_task_form.html` - HTMX form partial (renders form, route buttons, Submit)
@@ -649,6 +651,8 @@ POST /api/tasks/<task_id>/complete/
 | `/knowledge/<id>/confirm/` | `knowledge_confirm` | Confirm an entry: confidence 1.0, source human (POST, F152) |
 | `/tasks/` | `pending_tasks` | Tasks inbox: everything waiting on a human, oldest first (#217) |
 | `/nav/needs-you/` | `nav_needs_you` | HTMX nav badge: number of inbox items; empty on error (#160, #217) |
+| `/tasks/bulk/answer/` | `bulk_answer` | One form for several tasks asking the same question, `bulk_task_ids`; 409 for a mixed selection (GET, POST, #372) |
+| `/tasks/bulk/clear/` | `bulk_clear` | Stop the goals of the selected tasks (POST, HTMX, #372) |
 | `/tasks/<id>/` | `human_task_form` | Human task form page |
 | `/tasks/<id>/submit/` | `human_task_submit` | Submit human task form (POST) |
 | `/api/processes/<id>/pending-tasks/` | `process_pending_tasks` | Get pending human tasks with schema (API) |
