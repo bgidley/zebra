@@ -130,7 +130,7 @@ class Stats:
     def __init__(self, runs: int):
         self.runs = runs
 
-    async def get_stats(self, name):
+    async def get_stats(self, name, **_who):
         return WorkflowStats(name, total_runs=self.runs, successful_runs=self.runs, avg_rating=4.0)
 
 

@@ -62,7 +62,8 @@ async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
     """
     items: list[dict] = []
 
-    for task in await store.get_ready_tasks():
+    # system: ``may_answer_task`` checks each; ``owner_only`` ones are on others' processes
+    for task in await store.get_ready_tasks(system=True):
         process = await viewer.load_process(task.process_id)
         if process is None or process.state in _FINISHED:
             continue

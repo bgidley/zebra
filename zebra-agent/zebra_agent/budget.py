@@ -62,7 +62,8 @@ class BudgetManager:
 
     async def get_spent_today(self) -> float:
         """Total USD spent since the last budget reset."""
-        return await self._metrics.get_total_cost_since(self._budget_start())
+        # system: one wallet pays for everybody's goals
+        return await self._metrics.get_total_cost_since(self._budget_start(), system=True)
 
     async def get_remaining_budget(self) -> float:
         """``daily_budget - spent_today``. Can be negative (overspent)."""

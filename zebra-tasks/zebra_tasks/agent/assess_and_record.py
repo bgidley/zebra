@@ -7,6 +7,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import continuation_fields, previous_run_id
+from zebra_tasks.agent.user_context import owner_id
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -380,6 +381,7 @@ Respond with JSON only:
                     tokens_used=int(tokens_used),
                     run_id=run_id,
                     model=context.process.properties.get("__llm_model__", ""),
+                    user_id=await owner_id(context),
                 )
                 await memory_store.add_workflow_memory(entry)
                 logger.info(

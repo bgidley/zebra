@@ -173,8 +173,8 @@ async def test_django_store_search_falls_back_to_keyword_ranking():
         )
     )
 
-    runs = await store.search_workflow_memories("trip to Rome", limit=2)
-    concepts = await store.search_conceptual_memories("travel", limit=5)
+    runs = await store.search_workflow_memories("trip to Rome", limit=2, system=True)
+    concepts = await store.search_conceptual_memories("travel", limit=5, system=True)
 
     assert [r.goal for r in runs] == ["plan a trip to Rome", "summarise the news"]
     assert [c.concept for c in concepts] == ["Travel planning"]

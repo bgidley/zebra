@@ -59,7 +59,7 @@ async def test_get_version_returns_specific_old_version(store: DjangoProfileStor
     v1 = await store.save_version(user_id=1, version=ValuesProfileVersion(core_values_text="first"))
     await store.save_version(user_id=1, version=ValuesProfileVersion(core_values_text="second"))
 
-    fetched = await store.get_version(v1.id)
+    fetched = await store.get_version(v1.id, system=True)
 
     assert fetched is not None
     assert fetched.id == v1.id
@@ -69,7 +69,7 @@ async def test_get_version_returns_specific_old_version(store: DjangoProfileStor
 
 @pytest.mark.django_db(transaction=True)
 async def test_get_version_returns_none_for_unknown_id(store: DjangoProfileStore) -> None:
-    assert await store.get_version("does-not-exist") is None
+    assert await store.get_version("does-not-exist", system=True) is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -96,7 +96,7 @@ async def test_versions_are_immutable(store: DjangoProfileStore) -> None:
     )
     await store.save_version(user_id=1, version=ValuesProfileVersion(core_values_text="updated"))
 
-    fetched = await store.get_version(v1.id)
+    fetched = await store.get_version(v1.id, system=True)
 
     assert fetched is not None
     assert fetched.core_values_text == "original"
@@ -115,7 +115,7 @@ async def test_round_trip_with_tags(store: DjangoProfileStore) -> None:
         ),
     )
 
-    fetched = await store.get_version(saved.id)
+    fetched = await store.get_version(saved.id, system=True)
     assert fetched is not None
     assert fetched.core_values_tags == ["honesty", "integrity"]
     assert fetched.deal_breakers_tags == ["honesty:hard"]

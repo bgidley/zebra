@@ -11,6 +11,8 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from zebra.storage.viewer import owned_by
+
 from zebra_agent.storage.interfaces import (
     CompactionBatch,
     MemoryStore,
@@ -61,32 +63,47 @@ class InMemoryMemoryStore(MemoryStore):
         self._workflow_memories.sort(key=lambda e: e.timestamp, reverse=True)
 
     async def get_workflow_memories(
-        self, workflow_name: str, limit: int = 10
+        self,
+        workflow_name: str,
+        limit: int = 10,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[WorkflowMemoryEntry]:
         """Get recent memory entries for a specific workflow, newest first."""
         await self._ensure_initialized()
-        filtered = [e for e in self._workflow_memories if e.workflow_name == workflow_name]
+        filtered = [
+            e
+            for e in self._workflow_memories
+            if e.workflow_name == workflow_name and owned_by(e.user_id, viewer)
+        ]
         return filtered[:limit]
 
-    async def get_recent_workflow_memories(self, limit: int = 20) -> list[WorkflowMemoryEntry]:
+    async def get_recent_workflow_memories(
+        self, limit: int = 20, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowMemoryEntry]:
         """Get the most recent workflow memory entries across all workflows."""
         await self._ensure_initialized()
-        return self._workflow_memories[:limit]
+        return [e for e in self._workflow_memories if owned_by(e.user_id, viewer)][:limit]
 
-    async def update_user_feedback(self, run_id: str, feedback: str) -> bool:
+    async def update_user_feedback(
+        self, run_id: str, feedback: str, *, viewer: int | None = None, system: bool = False
+    ) -> bool:
         """Update user feedback on the workflow memory entry for a run."""
         await self._ensure_initialized()
         for entry in self._workflow_memories:
-            if entry.run_id == run_id:
+            if entry.run_id == run_id and owned_by(entry.user_id, viewer):
                 entry.user_feedback = feedback
                 return True
         return False
 
-    async def get_workflow_memory_by_run_id(self, run_id: str) -> WorkflowMemoryEntry | None:
+    async def get_workflow_memory_by_run_id(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowMemoryEntry | None:
         """Return the workflow memory entry for a specific run, or None if not found."""
         await self._ensure_initialized()
         for entry in self._workflow_memories:
-            if entry.run_id == run_id:
+            if entry.run_id == run_id and owned_by(entry.user_id, viewer):
                 return entry
         return None
 
@@ -102,25 +119,36 @@ class InMemoryMemoryStore(MemoryStore):
         self._postmortems.append(entry)
         self._postmortems.sort(key=lambda e: e.timestamp, reverse=True)
 
-    async def get_recent_postmortems(self, limit: int = 50) -> list[PostmortemEntry]:
+    async def get_recent_postmortems(
+        self, limit: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[PostmortemEntry]:
         """Return the most recent postmortems, newest first."""
         await self._ensure_initialized()
-        return self._postmortems[:limit]
+        return [e for e in self._postmortems if owned_by(e.user_id, viewer)][:limit]
 
-    async def get_postmortem_by_run_id(self, run_id: str) -> PostmortemEntry | None:
+    async def get_postmortem_by_run_id(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> PostmortemEntry | None:
         """Return the postmortem written for a run, or None."""
         await self._ensure_initialized()
-        return next((e for e in self._postmortems if e.run_id == run_id), None)
+        return next(
+            (e for e in self._postmortems if e.run_id == run_id and owned_by(e.user_id, viewer)),
+            None,
+        )
 
     # =========================================================================
     # Conceptual Memory
     # =========================================================================
 
-    async def get_conceptual_memories(self, limit: int = 50) -> list[ConceptualMemoryEntry]:
+    async def get_conceptual_memories(
+        self, limit: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[ConceptualMemoryEntry]:
         """Get all conceptual memory entries, most recently updated first."""
         await self._ensure_initialized()
         sorted_entries = sorted(
-            self._conceptual_memories, key=lambda e: e.last_updated, reverse=True
+            (e for e in self._conceptual_memories if owned_by(e.user_id, viewer)),
+            key=lambda e: e.last_updated,
+            reverse=True,
         )
         return sorted_entries[:limit]
 
@@ -134,24 +162,36 @@ class InMemoryMemoryStore(MemoryStore):
                 return
         self._conceptual_memories.append(entry)
 
-    async def clear_conceptual_memories(self) -> None:
-        """Remove all conceptual memory entries."""
+    async def clear_conceptual_memories(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> None:
+        """Remove the viewer's conceptual memory entries."""
         await self._ensure_initialized()
-        self._conceptual_memories.clear()
+        self._conceptual_memories = [
+            e for e in self._conceptual_memories if not owned_by(e.user_id, viewer)
+        ]
 
     # =========================================================================
     # Context Generation
     # =========================================================================
 
-    async def get_conceptual_context_for_llm(self) -> str:
+    async def get_conceptual_context_for_llm(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> str:
         """Format conceptual memory as a context string for the LLM."""
         await self._ensure_initialized()
-        return format_conceptual_context(await self.get_conceptual_memories())
+        return format_conceptual_context(
+            await self.get_conceptual_memories(viewer=viewer, system=system)
+        )
 
-    async def get_workflow_context_for_llm(self, workflow_name: str) -> str:
+    async def get_workflow_context_for_llm(
+        self, workflow_name: str, *, viewer: int | None = None, system: bool = False
+    ) -> str:
         """Format recent workflow memory for a specific workflow as LLM context."""
         await self._ensure_initialized()
-        entries = await self.get_workflow_memories(workflow_name, limit=5)
+        entries = await self.get_workflow_memories(
+            workflow_name, limit=5, viewer=viewer, system=system
+        )
         if not entries:
             return ""
 
@@ -171,19 +211,25 @@ class InMemoryMemoryStore(MemoryStore):
                 lines.append(f"User feedback: {entry.user_feedback[:300]}")
         return "\n".join(lines)
 
-    async def get_stats(self) -> dict:
+    async def get_stats(self, *, viewer: int | None = None, system: bool = False) -> dict:
         """Return memory statistics."""
         await self._ensure_initialized()
         return {
-            "workflow_memory_entries": len(self._workflow_memories),
-            "conceptual_memory_entries": len(self._conceptual_memories),
+            "workflow_memory_entries": sum(
+                owned_by(e.user_id, viewer) for e in self._workflow_memories
+            ),
+            "conceptual_memory_entries": sum(
+                owned_by(e.user_id, viewer) for e in self._conceptual_memories
+            ),
         }
 
     # =========================================================================
     # Compaction (Tiered retention)
     # =========================================================================
 
-    async def get_entries_for_compaction(self, now: datetime) -> CompactionBatch:
+    async def get_entries_for_compaction(
+        self, now: datetime, *, viewer: int | None = None, system: bool = False
+    ) -> CompactionBatch:
         """Return entries that have crossed a tier boundary since last compaction."""
         from datetime import timedelta
 
@@ -193,12 +239,16 @@ class InMemoryMemoryStore(MemoryStore):
 
         batch: CompactionBatch = CompactionBatch()
         for entry in self._workflow_memories:
+            if not owned_by(entry.user_id, viewer):
+                continue
             if entry.timestamp <= cold_cutoff and entry.tier != "cold":
                 batch.cold_workflow.append(entry)
             elif entry.timestamp <= warm_cutoff and entry.tier == "hot":
                 batch.warm_workflow.append(entry)
 
         for entry in self._conceptual_memories:
+            if not owned_by(entry.user_id, viewer):
+                continue
             if entry.last_updated <= cold_cutoff and entry.tier != "cold":
                 batch.cold_conceptual.append(entry)
             elif entry.last_updated <= warm_cutoff and entry.tier == "hot":
@@ -273,19 +323,24 @@ class InMemoryPersonalKnowledgeStore(PersonalKnowledgeStore):
         await self._ensure_initialized()
         self._entries[entry.id] = entry
 
-    async def soft_delete_entry(self, entry_id: str) -> bool:
+    async def soft_delete_entry(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> bool:
         await self._ensure_initialized()
         entry = self._entries.get(entry_id)
-        if entry is None:
+        if entry is None or not owned_by(entry.user_id, viewer):
             return False
         from datetime import UTC, datetime
 
         entry.deleted_at = datetime.now(UTC)
         return True
 
-    async def get_entry(self, entry_id: str) -> KnowledgeEntry | None:
+    async def get_entry(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> KnowledgeEntry | None:
         await self._ensure_initialized()
-        return self._entries.get(entry_id)
+        entry = self._entries.get(entry_id)
+        return entry if entry is not None and owned_by(entry.user_id, viewer) else None
 
     async def get_entries(
         self,

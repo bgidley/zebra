@@ -16,6 +16,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import CONTINUATION_COMMENT_KEY, PREVIOUS_RUN_CONTEXT_KEY
+from zebra_tasks.agent.user_context import process_viewer
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -102,13 +103,6 @@ def _optional_bool(value: Any) -> bool | None:
     if text in ("false", "no", "0"):
         return False
     return None
-
-
-def _optional_int(value: Any) -> int | None:
-    try:
-        return int(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
 
 
 def _resolve(task: TaskInstance, context: ExecutionContext, key: str) -> Any:
@@ -265,7 +259,6 @@ class GetWorkflowHistoryAction(TaskAction):
         if store is None:
             logger.warning("get_workflow_history: no metrics store; returning empty history")
         else:
-            user_id = _optional_int(context.get_process_property("__user_id__"))
             current_run = context.get_process_property("run_id")
             # Fetch one extra so excluding the current run still fills the limit.
             found = await store.search_runs(
@@ -275,7 +268,7 @@ class GetWorkflowHistoryAction(TaskAction):
                 workflow_name=filters["workflow_name"],
                 success=filters["success"],
                 limit=limit + 1,
-                user_id=user_id,
+                viewer=await process_viewer(context),
             )
             runs = [_compact_run(r) for r in found if r.id != current_run][:limit]
 

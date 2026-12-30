@@ -157,7 +157,7 @@ async def test_list_suggestions_filters_by_user_and_status(store: DjangoTrustSto
     s1 = await store.add_suggestion(1, "code", TrustLevel.SEMI_AUTONOMOUS, "a")
     await store.add_suggestion(1, "home", TrustLevel.AUTONOMOUS, "b")
     await store.add_suggestion(2, "code", TrustLevel.AUTONOMOUS, "c")
-    await store.resolve_suggestion(s1.id, approve=False, resolved_by="ben")
+    await store.resolve_suggestion(s1.id, approve=False, resolved_by="ben", system=True)
 
     assert len(await store.list_suggestions(1)) == 2
     pending = await store.list_suggestions(1, status="pending")
@@ -169,7 +169,9 @@ async def test_list_suggestions_filters_by_user_and_status(store: DjangoTrustSto
 async def test_approve_changes_level_and_audits_resolver(store: DjangoTrustStore) -> None:
     suggestion = await store.add_suggestion(1, "code", TrustLevel.SEMI_AUTONOMOUS, "20 runs")
 
-    resolved = await store.resolve_suggestion(suggestion.id, approve=True, resolved_by="ben")
+    resolved = await store.resolve_suggestion(
+        suggestion.id, approve=True, resolved_by="ben", system=True
+    )
 
     assert resolved.status == "approved"
     assert resolved.resolved_by == "ben"
@@ -185,7 +187,9 @@ async def test_approve_changes_level_and_audits_resolver(store: DjangoTrustStore
 async def test_reject_leaves_level_untouched(store: DjangoTrustStore) -> None:
     suggestion = await store.add_suggestion(1, "code", TrustLevel.AUTONOMOUS, "trust me")
 
-    resolved = await store.resolve_suggestion(suggestion.id, approve=False, resolved_by="ben")
+    resolved = await store.resolve_suggestion(
+        suggestion.id, approve=False, resolved_by="ben", system=True
+    )
 
     assert resolved.status == "rejected"
     assert await store.get_trust_level(1, "code") == TrustLevel.SUPERVISED
@@ -195,17 +199,17 @@ async def test_reject_leaves_level_untouched(store: DjangoTrustStore) -> None:
 @pytest.mark.django_db(transaction=True)
 async def test_double_resolution_rejected(store: DjangoTrustStore) -> None:
     suggestion = await store.add_suggestion(1, "code", TrustLevel.AUTONOMOUS, "x")
-    await store.resolve_suggestion(suggestion.id, approve=False, resolved_by="ben")
+    await store.resolve_suggestion(suggestion.id, approve=False, resolved_by="ben", system=True)
 
     with pytest.raises(ValueError, match="already"):
-        await store.resolve_suggestion(suggestion.id, approve=True, resolved_by="ben")
+        await store.resolve_suggestion(suggestion.id, approve=True, resolved_by="ben", system=True)
     assert await store.get_trust_level(1, "code") == TrustLevel.SUPERVISED
 
 
 @pytest.mark.django_db(transaction=True)
 async def test_unknown_suggestion_rejected(store: DjangoTrustStore) -> None:
     with pytest.raises(ValueError, match="Unknown"):
-        await store.resolve_suggestion("nope", approve=True, resolved_by="ben")
+        await store.resolve_suggestion("nope", approve=True, resolved_by="ben", system=True)
 
 
 @pytest.mark.django_db(transaction=True)

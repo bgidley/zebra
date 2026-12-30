@@ -48,13 +48,15 @@ async def replay_process(
         process_id, live=live, definition=definition, continue_live=continue_live
     )
     await engine.start_process_with_timeout(replayed.id, timeout)
-    return await replay_status(engine, replayed.id)
+    return await replay_status(engine, replayed.id, system=True)
 
 
-async def replay_status(engine: WorkflowEngine, process_id: str) -> dict[str, Any]:
+async def replay_status(
+    engine: WorkflowEngine, process_id: str, *, viewer: int | None = None, system: bool = False
+) -> dict[str, Any]:
     """``workflow_status`` of a replay, with what it replays and what it spent."""
-    status = await workflow_status(engine, process_id)
-    process = await engine.store.load_process(process_id)
+    status = await workflow_status(engine, process_id, viewer=viewer, system=system)
+    process = await engine.store.load_process(process_id, viewer=viewer, system=system)
     props = process.properties if process else {}
     marker = props.get(REPLAY_KEY) or {}
     status.update(

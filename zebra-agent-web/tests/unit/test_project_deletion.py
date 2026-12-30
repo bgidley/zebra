@@ -626,7 +626,7 @@ async def test_a_waiting_goal_blocks_deletion_and_a_finished_one_does_not(store)
 
     [task] = await engine.get_pending_tasks(process.id)
     await engine.complete_task(task.id)
-    assert (await engine.store.load_process(process.id)).state == ProcessState.COMPLETE
+    assert (await engine.store.load_process(process.id, system=True)).state == ProcessState.COMPLETE
     counts = await store.delete_project(ALICE, project.id)
 
     # The engine drops finished tasks itself; the flows and the journal stay.
@@ -744,7 +744,7 @@ async def test_a_postmortem_process_belongs_to_the_runs_project(store, carried):
         engine, library, trigger="low_rating", goal="g", run_id="run-pm", source_properties=source
     )
 
-    process = await engine.store.load_process(pid)
+    process = await engine.store.load_process(pid, system=True)
     assert process.properties["__project_id__"] == project.id
 
 

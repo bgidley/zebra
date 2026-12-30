@@ -15,6 +15,7 @@ def action():
 
 def _make_context(user_id=1, extras=None):
     context = MagicMock()
+    context.store.process_owner = AsyncMock(return_value=None)
     context.process = MagicMock()
     context.process.properties = {"__user_id__": user_id}
     context.extras = extras or {}
@@ -94,7 +95,7 @@ async def test_review_entry_ids_select_exactly_those_entries(action):
     gone.deleted_at = gone.created_at
     by_id = {e.id: e for e in (mine, theirs, gone)}
     store = _make_store([])
-    store.get_entry = AsyncMock(side_effect=lambda i: by_id.get(i))
+    store.get_entry = AsyncMock(side_effect=lambda i, viewer: by_id.get(i))
     context = _make_context(extras={"__knowledge_store__": store})
     context.process.properties["review_entry_ids"] = [mine.id, theirs.id, gone.id, "missing"]
 

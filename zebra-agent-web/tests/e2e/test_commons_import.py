@@ -163,7 +163,7 @@ async def _settled(engine, process_id: str, timeout: float = 60.0):
     from zebra_agent_web.api import commons_import
 
     await asyncio.wait_for(asyncio.gather(*list(commons_import._background)), timeout)
-    return await engine.store.load_process(process_id)
+    return await engine.store.load_process(process_id, system=True)
 
 
 def _adopted(library) -> list[str]:
@@ -233,7 +233,7 @@ tasks:
     )._tick()
 
     entries = []
-    for p in await engine.store.get_processes_by_state(ProcessState.RUNNING):
+    for p in await engine.store.get_processes_by_state(ProcessState.RUNNING, system=True):
         launch = (p.properties or {}).get(SUPERVISED_LAUNCH_KEY)
         if launch:
             pending = await engine.get_pending_tasks(p.id)
@@ -267,7 +267,7 @@ async def test_file_delete_never_runs_in_the_gym_and_escalates(
     gym = process.properties["golden_gym"]["import"]
     assert gym["decision"] == "escalate" and "file_delete" in gym["reason"]
     assert gym["golden_ids"] == []  # no gym run
-    children = await web.store.list_child_processes(process_id)
+    children = await web.store.list_child_processes(process_id, system=True)
     assert children == []
     [approval] = await web.get_pending_tasks(process_id)
     assert approval.task_definition_id == "owner_approval"

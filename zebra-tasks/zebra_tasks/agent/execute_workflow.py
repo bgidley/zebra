@@ -25,7 +25,7 @@ from zebra_tasks.agent.project_context import (
     without_delimiters,
 )
 from zebra_tasks.agent.stuck import with_help_guidance
-from zebra_tasks.agent.user_context import PLAIN_GOAL_KEY, copy_user_properties
+from zebra_tasks.agent.user_context import PLAIN_GOAL_KEY, copy_user_properties, process_viewer
 from zebra_tasks.commons.supervised import (
     SUPERVISED_LAUNCH_KEY,
     SUPERVISED_REJECTED_KEY,
@@ -305,7 +305,7 @@ class ExecuteGoalWorkflowAction(TaskAction):
     async def _supervision_rejected(task: TaskInstance, context: ExecutionContext) -> str | None:
         """The workflow name if the child was a supervised run the owner refused (#230)."""
         child_id = task.properties.get(CHILD_PROCESS_ID_KEY)
-        child = await context.store.load_process(child_id) if child_id else None
+        child = await context.store.load_process(child_id, system=True) if child_id else None
         record = (child.properties or {}).get(SUPERVISED_REJECTED_KEY) if child else None
         if isinstance(record, dict) and record.get("workflow"):
             return str(record["workflow"])
@@ -328,7 +328,7 @@ class ExecuteGoalWorkflowAction(TaskAction):
     async def _collect_child(self, task: TaskInstance, context: ExecutionContext) -> dict[str, Any]:
         """Build the execution result from the finished child this task waited on."""
         child_id = task.properties.get(CHILD_PROCESS_ID_KEY)
-        child = await context.store.load_process(child_id) if child_id else None
+        child = await context.store.load_process(child_id, system=True) if child_id else None
         if child is None:
             return {
                 "success": False,
@@ -438,7 +438,7 @@ class ExecuteGoalWorkflowAction(TaskAction):
         child_id = task.properties.get(CHILD_PROCESS_ID_KEY)
         if not child_id:
             return None
-        child = await context.store.load_process(child_id)
+        child = await context.store.load_process(child_id, system=True)
         if child is None:
             return None
         if child.parent_process_id != context.process.id or child.parent_task_id != task.id:
@@ -570,7 +570,9 @@ class ExecuteGoalWorkflowAction(TaskAction):
             child = await self._previous_child(context, previous_run["run_id"], definition.name)
             if child is None:
                 return None
-            tasks = await context.store.load_tasks_for_process(child.id)
+            tasks = await context.store.load_tasks_for_process(
+                child.id, viewer=await process_viewer(context)
+            )
         except Exception:
             logger.warning("Could not find where run %s stopped", previous_run, exc_info=True)
             return None
@@ -620,11 +622,16 @@ class ExecuteGoalWorkflowAction(TaskAction):
 
         Failed only by default, for a retry that resumes (#187).
         """
+        viewer = await process_viewer(context)
         for state in (ProcessState.FAILED, ProcessState.COMPLETE):
-            for root in await context.store.get_processes_by_state(state, exclude_children=True):
+            for root in await context.store.get_processes_by_state(
+                state, exclude_children=True, viewer=viewer
+            ):
                 if (root.properties or {}).get("run_id") != run_id:
                     continue
-                for child in reversed(await context.store.list_child_processes(root.id)):
+                for child in reversed(
+                    await context.store.list_child_processes(root.id, viewer=viewer)
+                ):
                     if child.state not in child_states:
                         continue
                     child_def = await context.store.load_definition(child.definition_id)

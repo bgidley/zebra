@@ -145,7 +145,8 @@ class SkillSharePrepareAction(TaskAction):
         stats = None
         if library.metrics is not None:
             try:
-                stats = await library.metrics.get_stats(name)
+                # system: counts of a shared workflow, shown to the owner
+                stats = await library.metrics.get_stats(name, system=True)
             except Exception:  # noqa: BLE001 - the reason just says less
                 stats = None
         if manual:

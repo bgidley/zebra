@@ -40,6 +40,7 @@ class WorkflowMemoryEntry:
     run_id: str = ""  # Link back to the workflow run for post-hoc updates
     model: str = ""  # LLM model used (e.g. "deepseek/deepseek-v4.1-flash")
     tier: str = "hot"  # Compaction tier: hot | warm | cold
+    user_id: int | None = None  # Whose run it was (#242)
 
     @classmethod
     def create(
@@ -55,6 +56,7 @@ class WorkflowMemoryEntry:
         user_feedback: str = "",
         run_id: str = "",
         model: str = "",
+        user_id: int | None = None,
     ) -> WorkflowMemoryEntry:
         """Create a new entry with auto-generated ID and timestamp."""
         return cls(
@@ -71,6 +73,7 @@ class WorkflowMemoryEntry:
             user_feedback=user_feedback,
             run_id=run_id,
             model=model,
+            user_id=user_id,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,6 +93,7 @@ class WorkflowMemoryEntry:
             "run_id": self.run_id,
             "model": self.model,
             "tier": self.tier,
+            "user_id": self.user_id,
         }
 
     @classmethod
@@ -110,6 +114,7 @@ class WorkflowMemoryEntry:
             run_id=data.get("run_id", ""),
             model=data.get("model", ""),
             tier=data.get("tier", "hot"),
+            user_id=data.get("user_id"),
         )
 
 
@@ -128,6 +133,7 @@ class ConceptualMemoryEntry:
     last_updated: datetime
     tokens: int = 0
     tier: str = "hot"  # Compaction tier: hot | warm | cold
+    user_id: int | None = None  # Whose goals it was learnt from (#242)
 
     @classmethod
     def create(
@@ -136,6 +142,7 @@ class ConceptualMemoryEntry:
         recommended_workflows: list[dict] | None = None,
         anti_patterns: str = "",
         tokens: int | None = None,
+        user_id: int | None = None,
     ) -> ConceptualMemoryEntry:
         """Create a new entry with auto-generated ID and timestamp."""
         text = concept + anti_patterns
@@ -148,6 +155,7 @@ class ConceptualMemoryEntry:
             anti_patterns=anti_patterns,
             last_updated=datetime.now(UTC),
             tokens=tokens if tokens is not None else estimate_tokens(text),
+            user_id=user_id,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -160,6 +168,7 @@ class ConceptualMemoryEntry:
             "last_updated": self.last_updated.isoformat(),
             "tokens": self.tokens,
             "tier": self.tier,
+            "user_id": self.user_id,
         }
 
     @classmethod
@@ -173,6 +182,7 @@ class ConceptualMemoryEntry:
             last_updated=datetime.fromisoformat(data["last_updated"]),
             tokens=data.get("tokens", 0),
             tier=data.get("tier", "hot"),
+            user_id=data.get("user_id"),
         )
 
 

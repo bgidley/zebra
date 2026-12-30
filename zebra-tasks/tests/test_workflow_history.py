@@ -42,6 +42,7 @@ def _task(**props):
 @pytest.fixture
 def context():
     ctx = MagicMock()
+    ctx.store.process_owner = AsyncMock(return_value=42)
     ctx.process.id = "proc-1"
     ctx.process.properties = {"__user_id__": 42, "run_id": "current"}
     ctx.extras = {}
@@ -104,7 +105,7 @@ class TestGetWorkflowHistory:
         assert result.output["runs"][0]["goal"] == "Compare pension providers"
         kwargs = store.search_runs.call_args.kwargs
         assert kwargs["text"] == "pension"
-        assert kwargs["user_id"] == 42
+        assert kwargs["viewer"] == 42
         expected_since = datetime.now(UTC) - timedelta(days=7)
         assert abs(kwargs["since"] - expected_since) < timedelta(seconds=5)
         assert result.output["filters"]["since"] == kwargs["since"].isoformat()

@@ -45,6 +45,7 @@ def mock_task():
 @pytest.fixture
 def mock_context():
     context = MagicMock()
+    context.store.process_owner = AsyncMock(return_value=None)
     context.process = MagicMock()
     context.process.id = "process-1"
     context.process.properties = {}

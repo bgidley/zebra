@@ -58,7 +58,7 @@ class _StubMetricsStore:
     async def get_recent_runs(self, limit=10):
         return []
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
     async def get_task_executions(self, run_id):

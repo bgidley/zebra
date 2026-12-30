@@ -136,11 +136,11 @@ class Stats:
     def __init__(self):
         self.runs: dict[str, int] = {}
 
-    async def get_stats(self, name):
+    async def get_stats(self, name, **_who):
         n = self.runs.get(name, 0)
         return WorkflowStats(workflow_name=name, total_runs=n, successful_runs=n)
 
-    async def get_all_stats(self):
+    async def get_all_stats(self, **_who):
         return [await self.get_stats(n) for n in self.runs]
 
 

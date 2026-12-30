@@ -211,7 +211,7 @@ async def _goal(zebra, prefix: str, user_id: int | None) -> dict[str, str]:
     done = await zebra.engine.create_process(WORK, properties={"goal": f"{MARKER} done", **who})
     await zebra.engine.start_process(done.id)
     ids["done"] = done.id
-    ids["event"] = (await zebra.store.load_process_events([done.id]))[0].id
+    ids["event"] = (await zebra.store.load_process_events([done.id], system=True))[0].id
 
     ids["done_run"] = f"{prefix}-done-run"
     await zebra.metrics.record_run(
@@ -401,7 +401,7 @@ async def test_bulk_cancel_skips_another_users_process(zebra, goal):
 
     mine = await zebra.alice.post(url, {"process_ids": [goal["root"]]})
     assert foreign.status_code == mine.status_code == 302
-    assert (await zebra.store.load_process(goal["root"])).state == ProcessState.FAILED
+    assert (await zebra.store.load_process(goal["root"], system=True)).state == ProcessState.FAILED
 
 
 async def test_a_bug_report_does_not_describe_another_users_process(zebra, goal):
@@ -549,7 +549,7 @@ async def test_the_owner_approves_an_imported_workflow_on_another_users_goal(zeb
 
     assert (await zebra.owner.get(form)).status_code == 200
     assert (await zebra.owner.post(submit, answer)).status_code == 200
-    assert (await zebra.store.load_process(wrapper.id)).state == ProcessState.COMPLETE
+    assert (await zebra.store.load_process(wrapper.id, system=True)).state == ProcessState.COMPLETE
 
 
 async def test_the_owner_reviews_another_users_bug_report(zebra):
@@ -587,7 +587,7 @@ async def test_a_goal_the_daemon_runs_stays_with_its_user(zebra, goal):
     process = await zebra.engine.create_process(ASK, properties={"__user_id__": alice_id})
     await zebra.engine.start_process(process.id)
     task_id = await _pending_task(zebra, process.id)
-    waiting = {t.id for t in await zebra.store.get_ready_tasks()}
+    waiting = {t.id for t in await zebra.store.get_ready_tasks(system=True)}
     assert waiting == {goal["task"], task_id}
 
     response = await zebra.alice.post(

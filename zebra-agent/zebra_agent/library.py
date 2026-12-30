@@ -300,6 +300,7 @@ class WorkflowLibrary:
         sphere: str = DEFAULT_SPHERE,
         owner_resolver: Callable[[], Awaitable[tuple]] | None = None,
         device: str | None = None,
+        stats_viewer: Callable[[], int | None] | None = None,
     ):
         """
         Initialize the workflow library.
@@ -316,9 +317,13 @@ class WorkflowLibrary:
             owner_resolver: Async ``() -> (owner_user_id, sphere[, device])``;
                 ``refresh_owner()`` calls it while the owner is unknown.
             device: This device's label, recorded in the lineage journal (#238).
+            stats_viewer: The user a listing is for (a web request's), whose runs its stats
+                count. For nobody they count everybody's: numbers only, for choosing a
+                workflow (#242).
         """
         self.library_path = Path(library_path).expanduser()
         self.metrics = metrics_store
+        self.stats_viewer = stats_viewer
         self.golden_path = Path(golden_path).expanduser() if golden_path else None
         self._cache: dict[str, ProcessDefinition] = {}
         self.owner_user_id = owner_user_id
@@ -409,7 +414,8 @@ class WorkflowLibrary:
             stats = WorkflowStats(workflow_name=name)  # Default stats
             if self.metrics is not None:
                 try:
-                    stats = await self.metrics.get_stats(name)
+                    viewer = self.stats_viewer() if self.stats_viewer is not None else None
+                    stats = await self.metrics.get_stats(name, viewer=viewer, system=viewer is None)
                 except Exception as e:
                     # Log but don't fail - use default stats if metrics unavailable
                     logger.warning(f"Failed to get stats for workflow {name}: {e}")

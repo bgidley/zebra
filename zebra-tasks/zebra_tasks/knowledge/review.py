@@ -36,8 +36,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from zebra.core.models import ProcessState, TaskInstance, TaskResult
+from zebra.storage.viewer import as_viewer
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import maintenance_scope
 from zebra_tasks.knowledge.store_learned import CONTRADICTION_MARKER
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm, model_for
@@ -138,7 +140,9 @@ async def last_dream_cycle_at(context: ExecutionContext) -> datetime | None:
     """Return when the previous completed run of this workflow started, if known."""
     try:
         processes = await context.store.list_processes(
-            definition_id=context.process.definition_id, include_completed=True
+            definition_id=context.process.definition_id,
+            include_completed=True,
+            **await maintenance_scope(context),
         )
     except Exception as e:
         logger.warning("Knowledge review: could not list previous dream cycles: %s", e)
@@ -169,13 +173,14 @@ async def revert_knowledge_changes(knowledge_store: Any, changes: list[dict[str,
     for change in reversed(changes):
         entry_id = change.get("entry_id")
         action = change.get("action")
+        viewer = as_viewer(change.get("user_id"))
         if not entry_id or action not in DIRECT_ACTIONS:
             continue
         if action == "added":
-            if await knowledge_store.soft_delete_entry(entry_id):
+            if await knowledge_store.soft_delete_entry(entry_id, viewer=viewer):
                 reverted += 1
             continue
-        entry = await knowledge_store.get_entry(entry_id)
+        entry = await knowledge_store.get_entry(entry_id, viewer=viewer)
         before = change.get("before") or {}
         if entry is None or not before:
             continue
@@ -308,7 +313,9 @@ class ReviewKnowledgeAction(TaskAction):
         out = _empty_output(cutoff)
 
         try:
-            runs = list(await metrics_store.get_runs_since(cutoff))
+            runs = list(
+                await metrics_store.get_runs_since(cutoff, **await maintenance_scope(context))
+            )
         except Exception as e:
             logger.warning("Knowledge review: could not load runs: %s", e)
             out["errors"].append(f"could not load runs: {e}")
@@ -388,7 +395,9 @@ class ReviewKnowledgeAction(TaskAction):
         if not human_ids:
             return []
         try:
-            executions = await metrics_store.get_task_executions(run.id)
+            executions = await metrics_store.get_task_executions(
+                run.id, viewer=as_viewer(run.user_id)
+            )
         except Exception as e:
             logger.warning("Knowledge review: no task executions for run %s: %s", run.id, e)
             return []
@@ -628,8 +637,8 @@ class _Applier:
                 self.verify.append((dup, f"possible duplicate of {keep.key}: {reason}"))
                 continue
             before = _snapshot(dup)
-            await self.store.soft_delete_entry(dup.id)
-            refreshed = await self.store.get_entry(dup.id)
+            await self.store.soft_delete_entry(dup.id, viewer=self.user_id)
+            refreshed = await self.store.get_entry(dup.id, viewer=self.user_id)
             self._record(
                 "merged",
                 refreshed or dup,
@@ -685,7 +694,9 @@ class _Applier:
         library = self.context.extras.get("__workflow_library__")
         try:
             definition = library.get_workflow(workflow)
-            processes = await self.context.store.list_processes(definition_id=definition.id)
+            processes = await self.context.store.list_processes(
+                definition_id=definition.id, viewer=self.user_id
+            )
         except Exception:
             return []
         return [p.properties for p in processes]

@@ -70,7 +70,8 @@ class Command(BaseCommand):
         wf_engine = engine_module.get_engine()
 
         # Find running processes
-        running = await store.get_running_processes()
+        # system: run on the host by the operator
+        running = await store.get_running_processes(system=True)
         if not running:
             self.stdout.write(self.style.SUCCESS("No running processes found."))
             return

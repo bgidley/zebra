@@ -1,6 +1,6 @@
 """Unit tests for ApplyResolutionAction."""
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from zebra_agent.knowledge import KnowledgeEntry
 from zebra_agent.storage.memory import InMemoryPersonalKnowledgeStore
@@ -10,6 +10,7 @@ from zebra_tasks.knowledge.apply_resolution import ApplyResolutionAction
 
 def _make_context(store, process_props, task_output):
     context = MagicMock()
+    context.store.process_owner = AsyncMock(return_value=process_props["__user_id__"])
     context.extras = {"__knowledge_store__": store}
     context.process.properties = process_props
     context.get_process_property = MagicMock(side_effect=lambda k, d=None: process_props.get(k, d))
@@ -31,6 +32,7 @@ def _employer_props(entry_id, proposed="NewCorp", category="facts", key="employe
 
 async def test_no_store_degrades_gracefully():
     context = MagicMock()
+    context.store.process_owner = AsyncMock(return_value=None)
     context.extras = {}
     result = await ApplyResolutionAction().run(MagicMock(), context)
     assert result.success
@@ -40,6 +42,7 @@ async def test_no_store_degrades_gracefully():
 async def test_no_task_output_degrades_gracefully():
     store = InMemoryPersonalKnowledgeStore()
     context = MagicMock()
+    context.store.process_owner = AsyncMock(return_value=None)
     context.extras = {"__knowledge_store__": store}
     context.get_task_output = MagicMock(return_value=None)
     result = await ApplyResolutionAction().run(MagicMock(), context)

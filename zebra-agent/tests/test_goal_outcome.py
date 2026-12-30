@@ -505,10 +505,10 @@ async def test_one_unreadable_goal_does_not_break_the_list(env):
     bad_run, _ = await e.goal("bad", start=False)
     real_get_run = e.metrics.get_run
 
-    async def get_run(run_id):
+    async def get_run(run_id, **_who):
         if run_id == bad_run:
             raise ValueError("corrupt row")
-        return await real_get_run(run_id)
+        return await real_get_run(run_id, **_who)
 
     with patch.object(e.metrics, "get_run", get_run):
         rows = await e.history()

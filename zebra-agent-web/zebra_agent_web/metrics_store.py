@@ -22,6 +22,7 @@ from zebra_agent.storage.interfaces import (
 )
 
 from zebra_agent_web.middleware import get_current_user_id
+from zebra_agent_web.scoping import resolve_viewer, visible_filter, visible_to
 
 from .api.models import (
     GymScoreModel,
@@ -125,30 +126,32 @@ class DjangoMetricsStore(MetricsStore):
 
         await _record()
 
-    async def update_rating(self, run_id: str, rating: int) -> None:
+    async def update_rating(
+        self, run_id: str, rating: int, *, viewer: int | None = None, system: bool = False
+    ) -> None:
         """Update the user rating for a run."""
+        viewer = resolve_viewer(viewer, system, "metrics.update_rating")
         if not 1 <= rating <= 5:
             raise ValueError("Rating must be between 1 and 5")
 
         @sync_to_async(thread_sensitive=False)
         def _update():
-            WorkflowRunModel.objects.filter(id=run_id).update(user_rating=rating)
+            visible_to(WorkflowRunModel.objects.filter(id=run_id), viewer).update(
+                user_rating=rating
+            )
 
         await _update()
 
-    async def get_run(self, run_id: str) -> WorkflowRun | None:
-        """Get a specific run by ID, hiding runs owned by a different user.
-
-        Unowned runs (``user_id`` NULL — API submissions, pre-namespacing rows)
-        stay visible so run pages and status polling keep working.
-        """
+    async def get_run(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowRun | None:
+        """Get a specific run by ID, or None when it is missing or not the viewer's."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_run")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.all()
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(Q(user_id=uid) | Q(user_id__isnull=True))
+            qs = visible_to(qs, viewer)
             try:
                 model = qs.get(id=run_id)
                 return self._model_to_run(model)
@@ -157,15 +160,16 @@ class DjangoMetricsStore(MetricsStore):
 
         return await _get()
 
-    async def get_stats(self, workflow_name: str) -> WorkflowStats:
+    async def get_stats(
+        self, workflow_name: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowStats:
         """Get aggregated stats for a workflow, scoped to current user."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_stats")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             queryset = WorkflowRunModel.objects.filter(workflow_name=workflow_name)
-            uid = get_current_user_id()
-            if uid is not None:
-                queryset = queryset.filter(user_id=uid)
+            queryset = visible_to(queryset, viewer)
             total = queryset.count()
 
             if total > 0:
@@ -188,15 +192,16 @@ class DjangoMetricsStore(MetricsStore):
 
         return await _get()
 
-    async def get_all_stats(self) -> list[WorkflowStats]:
+    async def get_all_stats(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowStats]:
         """Get stats for all workflows, scoped to current user."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_all_stats")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.all()
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             results = (
                 qs.values("workflow_name")
                 .annotate(
@@ -227,67 +232,77 @@ class DjangoMetricsStore(MetricsStore):
 
         return await _get()
 
-    async def get_recent_runs(self, limit: int = 10) -> list[WorkflowRun]:
+    async def get_recent_runs(
+        self, limit: int = 10, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get the most recent workflow runs, scoped to current user."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_recent_runs")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.all()
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [self._model_to_run(m) for m in qs.order_by("-started_at")[:limit]]
 
         return await _get()
 
-    async def get_in_progress_runs(self) -> list[WorkflowRun]:
+    async def get_in_progress_runs(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get all runs currently in progress, scoped to current user."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_in_progress_runs")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.filter(completed_at__isnull=True)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [self._model_to_run(m) for m in qs.order_by("-started_at")]
 
         return await _get()
 
-    async def get_completed_runs(self, limit: int = 20) -> list[WorkflowRun]:
+    async def get_completed_runs(
+        self, limit: int = 20, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get completed workflow runs, scoped to current user."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_completed_runs")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.filter(completed_at__isnull=False)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [self._model_to_run(m) for m in qs.order_by("-completed_at")[:limit]]
 
         return await _get()
 
-    async def get_runs_since(self, cutoff: datetime, limit: int = 500) -> list[WorkflowRun]:
+    async def get_runs_since(
+        self, cutoff: datetime, limit: int = 500, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get all workflow runs since the cutoff datetime, newest first."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_runs_since")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.filter(started_at__gte=cutoff)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [self._model_to_run(m) for m in qs.order_by("-started_at")[:limit]]
 
         return await _get()
 
-    async def get_runs_for_workflow(self, workflow_name: str, limit: int = 10) -> list[WorkflowRun]:
+    async def get_runs_for_workflow(
+        self,
+        workflow_name: str,
+        limit: int = 10,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
+    ) -> list[WorkflowRun]:
         """Get recent runs for a specific workflow, scoped to current user."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_runs_for_workflow")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = WorkflowRunModel.objects.filter(workflow_name=workflow_name)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [self._model_to_run(m) for m in qs.order_by("-started_at")[:limit]]
 
         return await _get()
@@ -300,13 +315,12 @@ class DjangoMetricsStore(MetricsStore):
         workflow_name: str | None = None,
         success: bool | None = None,
         limit: int = SEARCH_RUNS_DEFAULT_LIMIT,
-        user_id: int | None = None,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[WorkflowRun]:
-        """Search runs with optional filters, newest first (F138).
-
-        Scoped to ``user_id`` when given, else to the request's current user —
-        the daemon has no request user, so callers there must pass ``user_id``.
-        """
+        """Search the viewer's runs with optional filters, newest first (F138)."""
+        viewer = resolve_viewer(viewer, system, "metrics.search_runs")
         capped = max(0, min(limit, SEARCH_RUNS_MAX_LIMIT))
 
         @sync_to_async(thread_sensitive=False)
@@ -325,22 +339,21 @@ class DjangoMetricsStore(MetricsStore):
                 qs = qs.filter(workflow_name=workflow_name)
             if success is not None:
                 qs = qs.filter(success=success)
-            uid = user_id if user_id is not None else get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [self._model_to_run(m) for m in qs.order_by("-started_at")[:capped]]
 
         return await _get()
 
-    async def get_total_cost_since(self, since: datetime) -> float:
+    async def get_total_cost_since(
+        self, since: datetime, *, viewer: int | None = None, system: bool = False
+    ) -> float:
         """Return the total USD LLM spend since *since*: the spend ledger (#206)."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_total_cost_since")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
-            # Budget is system-wide (not user-scoped) — no filtering by user_id
-            result = LLMSpendModel.objects.filter(occurred_at__gte=since).aggregate(
-                total=Sum("cost")
-            )
+            rows = visible_to(LLMSpendModel.objects.filter(occurred_at__gte=since), viewer)
+            result = rows.aggregate(total=Sum("cost"))
             return float(result["total"] or 0)
 
         return await _get()
@@ -354,6 +367,7 @@ class DjangoMetricsStore(MetricsStore):
         model: str = "",
         process_id: str | None = None,
         at: datetime | None = None,
+        user_id: int | None = None,
     ) -> None:
         """Append one LLM call's spend to the ledger (#206)."""
 
@@ -366,16 +380,21 @@ class DjangoMetricsStore(MetricsStore):
                 output_tokens=output_tokens,
                 model=(model or "")[:255],
                 process_id=process_id,
+                user_id=user_id,
             )
 
         await _save()
 
-    async def get_spend_for_processes(self, process_ids: list[str]) -> tuple[float, int, int]:
+    async def get_spend_for_processes(
+        self, process_ids: list[str], *, viewer: int | None = None, system: bool = False
+    ) -> tuple[float, int, int]:
         """Ledger totals for these processes (#206)."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_spend_for_processes")
 
         @sync_to_async(thread_sensitive=False)
         def _sum():
-            result = LLMSpendModel.objects.filter(process_id__in=list(process_ids)).aggregate(
+            rows = LLMSpendModel.objects.filter(process_id__in=list(process_ids))
+            result = visible_to(rows, viewer).aggregate(
                 cost=Sum("cost"), input=Sum("input_tokens"), output=Sum("output_tokens")
             )
             return (
@@ -482,12 +501,18 @@ class DjangoMetricsStore(MetricsStore):
         for execution in executions:
             await self.record_task_execution(execution)
 
-    async def get_task_executions(self, run_id: str) -> list[TaskExecution]:
+    async def get_task_executions(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskExecution]:
         """Get all task executions for a workflow run."""
+        viewer = resolve_viewer(viewer, system, "metrics.get_task_executions")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
-            models = TaskExecutionModel.objects.filter(run_id=run_id).order_by("execution_order")
+            # The run decides: executions recorded before their run carry no user.
+            models = TaskExecutionModel.objects.filter(
+                visible_filter(viewer, "run__user_id"), run_id=run_id
+            ).order_by("execution_order")
             return [self._model_to_task_execution(m) for m in models]
 
         return await _get()

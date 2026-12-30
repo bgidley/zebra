@@ -10,6 +10,8 @@ from zebra_agent.storage.interfaces import (
     format_similar_runs_context,
 )
 
+from zebra_tasks.agent.user_context import process_viewer
+
 logger = logging.getLogger(__name__)
 
 # How many goal-relevant concepts / similar past runs to give the selector (#169).
@@ -118,13 +120,14 @@ class ConsultMemoryAction(TaskAction):
             return TaskResult.ok(output=result)
 
         try:
+            viewer = await process_viewer(context)
             # Goal-relevant retrieval (#169): the concepts and past runs nearest
             # to this goal (vector search on Oracle, keyword ranking otherwise).
             conceptual_entries = await memory_store.search_conceptual_memories(
-                goal, limit=CONCEPT_LIMIT
+                goal, limit=CONCEPT_LIMIT, viewer=viewer
             )
             similar_runs = await memory_store.search_workflow_memories(
-                goal, limit=SIMILAR_RUNS_LIMIT
+                goal, limit=SIMILAR_RUNS_LIMIT, viewer=viewer
             )
 
             # Shortlist: workflows recommended by the relevant concepts, then
@@ -139,7 +142,7 @@ class ConsultMemoryAction(TaskAction):
                 if run.success and run.workflow_name not in shortlist:
                     shortlist.append(run.workflow_name)
 
-            lessons_context = await _lessons_context(memory_store, goal)
+            lessons_context = await _lessons_context(memory_store, goal, viewer)
 
             sections = [
                 format_conceptual_context(conceptual_entries),
@@ -174,10 +177,12 @@ def _empty_result() -> dict:
     return {"shortlist": [], "memory_context": "", "has_memory": False, "lessons_context": ""}
 
 
-async def _lessons_context(memory_store, goal: str) -> str:  # type: ignore[no-untyped-def]
+async def _lessons_context(memory_store, goal: str, viewer: int) -> str:  # type: ignore[no-untyped-def]
     """Lessons from past incidents relevant to the goal; empty on any error (#175)."""
     try:
-        return format_lessons_context(await memory_store.search_postmortems(goal, LESSONS_LIMIT))
+        return format_lessons_context(
+            await memory_store.search_postmortems(goal, LESSONS_LIMIT, viewer=viewer)
+        )
     except Exception as e:  # noqa: BLE001 - lessons are advisory
         logger.warning("ConsultMemoryAction: lesson recall failed: %s", e)
         return ""

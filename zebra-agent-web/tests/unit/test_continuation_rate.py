@@ -51,11 +51,11 @@ async def test_django_store_counts_continued_runs():
     ):
         await store.record_run(run)
 
-    stats = await store.get_stats("Research")
+    stats = await store.get_stats("Research", system=True)
     assert (stats.total_runs, stats.continued_runs) == (3, 1)
     assert stats.continuation_rate == pytest.approx(1 / 3)
 
-    by_name = {s.workflow_name: s for s in await store.get_all_stats()}
+    by_name = {s.workflow_name: s for s in await store.get_all_stats(system=True)}
     assert by_name["Research"].continued_runs == 1
     assert by_name["Summarise"].continued_runs == 0
 

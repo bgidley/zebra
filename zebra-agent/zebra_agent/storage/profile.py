@@ -47,8 +47,14 @@ class InMemoryProfileStore(ProfileStore):
         versions = self._versions_by_user.get(user_id, [])
         return versions[-1] if versions else None
 
-    async def get_version(self, version_id: str) -> ValuesProfileVersion | None:
+    async def get_version(
+        self, version_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> ValuesProfileVersion | None:
         await self._ensure_initialized()
+        if viewer is not None:
+            return next(
+                (v for v in self._versions_by_user.get(viewer, []) if v.id == version_id), None
+            )
         return self._versions_by_id.get(version_id)
 
     async def save_version(

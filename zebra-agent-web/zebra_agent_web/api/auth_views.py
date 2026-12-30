@@ -40,9 +40,37 @@ from zebra_agent_web.api.models import WebAuthnCredential
 logger = logging.getLogger(__name__)
 User = get_user_model()
 
-# In-memory challenge store (sufficient for single-user local-first deployment)
-# Maps session key -> bytes challenge
-_challenge_store: dict[str, bytes] = {}
+# In-memory challenge store (sufficient for one web process). Maps (what it is for, session
+# key) to the challenge and, for a registration, the username it was issued for: a sign-in
+# challenge must never complete a registration (#242).
+_challenge_store: dict[tuple[str, str], tuple[bytes, str]] = {}
+
+
+def _put_challenge(request, purpose: str, username: str = "") -> bytes:
+    challenge = secrets.token_bytes(32)
+    key = (purpose, request.session.session_key or "anonymous")
+    _challenge_store[key] = (challenge, username)
+    return challenge
+
+
+def _take_challenge(request, purpose: str) -> tuple[bytes, str] | None:
+    return _challenge_store.pop((purpose, request.session.session_key or "anonymous"), None)
+
+
+def _registration_refusal(request, username: str) -> JsonResponse | None:
+    """Why this request may not register a passkey for *username*, or None if it may.
+
+    With no passkeys at all (first set-up, or recovery after an RP ID change) registration is
+    open. After that a signed-in user may add passkeys to their own account only: another
+    name would create, or take over, someone else's (#242). New people join by invite (#59).
+    """
+    if not WebAuthnCredential.objects.exists():
+        return None
+    if not request.user.is_authenticated:
+        return JsonResponse({"error": "Authentication required"}, status=403)
+    if username != request.user.get_username():
+        return JsonResponse({"error": "You can only add a passkey to your own account"}, status=403)
+    return None
 
 
 def _get_rp_id() -> str:
@@ -79,14 +107,11 @@ def begin_register(request):
     if not username:
         return JsonResponse({"error": "Username is required"}, status=400)
 
-    # Allow registration when no credentials exist (initial setup or recovery after RP ID change).
-    # Once at least one passkey exists, require the caller to be authenticated.
-    if WebAuthnCredential.objects.exists() and not request.user.is_authenticated:
-        return JsonResponse({"error": "Authentication required"}, status=403)
+    refusal = _registration_refusal(request, username)
+    if refusal is not None:
+        return refusal
 
-    # Generate challenge
-    challenge = secrets.token_bytes(32)
-    _challenge_store[request.session.session_key or "setup"] = challenge
+    challenge = _put_challenge(request, "register", username)
 
     # Build registration options
     options = generate_registration_options(
@@ -126,11 +151,15 @@ def complete_register(request):
     if not username or not credential_json:
         return JsonResponse({"error": "username and credential required"}, status=400)
 
-    # Retrieve challenge
-    session_key = request.session.session_key or "setup"
-    challenge = _challenge_store.pop(session_key, None)
-    if challenge is None:
+    # Asked again: a passkey may have been registered since the challenge was issued.
+    refusal = _registration_refusal(request, username)
+    if refusal is not None:
+        return refusal
+
+    issued = _take_challenge(request, "register")
+    if issued is None or issued[1] != username:
         return JsonResponse({"error": "Registration challenge expired"}, status=400)
+    challenge = issued[0]
 
     try:
         credential = parse_registration_credential_json(json.dumps(credential_json))
@@ -178,8 +207,7 @@ def begin_authenticate(request):
 
     Returns JSON with options to pass to navigator.credentials.get().
     """
-    challenge = secrets.token_bytes(32)
-    _challenge_store[request.session.session_key or "auth"] = challenge
+    challenge = _put_challenge(request, "authenticate")
 
     # Allow any credential (discoverable credential / passkey)
     options = generate_authentication_options(
@@ -208,10 +236,10 @@ def complete_authenticate(request):
         return JsonResponse({"error": "credential required"}, status=400)
 
     # Retrieve challenge first (before looking up credential)
-    session_key = request.session.session_key or "auth"
-    challenge = _challenge_store.pop(session_key, None)
-    if challenge is None:
+    issued = _take_challenge(request, "authenticate")
+    if issued is None:
         return JsonResponse({"error": "Authentication challenge expired"}, status=400)
+    challenge = issued[0]
 
     # Find credential by ID
     credential_id_b64 = credential_json.get("id", "")

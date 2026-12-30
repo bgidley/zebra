@@ -1343,34 +1343,12 @@ async def _run_detail_pending_fallback(request, run_id: str):
     wf_engine = get_engine()
     viewer = await viewer_for(request.user, wf_engine.store)
 
-    # Search across all lifecycle states for a process with this run_id.
-    # Don't use exclude_children=True because the DB may store empty string
-    # instead of NULL for parent_process_id on root processes.
-    process_match = None
-    match_state = None
-    for state in (
-        ProcessState.CREATED,
-        ProcessState.RUNNING,
-        ProcessState.COMPLETE,
-        ProcessState.FAILED,
-    ):
-        processes = await wf_engine.store.get_processes_by_state(state)
-        for proc in processes:
-            if (
-                (proc.properties or {}).get("run_id") == run_id
-                and not proc.parent_process_id
-                and await viewer.owns(proc)
-            ):
-                process_match = proc
-                match_state = state
-                break
-        if process_match:
-            break
-
+    process_match = await viewer.run_root(run_id)
     if not process_match:
         return HttpResponse("Run not found", status=404)
 
     props = process_match.properties or {}
+    match_state = process_match.state
     is_queued = match_state == ProcessState.CREATED
     is_running = match_state == ProcessState.RUNNING
     is_complete = match_state == ProcessState.COMPLETE
@@ -2565,6 +2543,10 @@ async def knowledge_list(request):
     )
 
 
+# The form template reads these, and an unset one is an error inside ``|default:``
+_BLANK_ENTRY = {"category": "", "key": "", "value": "", "confidence": ""}
+
+
 async def knowledge_create(request):
     """Create a new knowledge entry."""
     from zebra_agent.knowledge import KNOWLEDGE_CATEGORIES, KnowledgeEntry
@@ -2624,6 +2606,7 @@ async def knowledge_create(request):
                 "categories": KNOWLEDGE_CATEGORIES,
                 "errors": errors,
                 "form_data": request.POST,
+                "entry": _BLANK_ENTRY,
                 "action": "Create",
             },
         )
@@ -2631,7 +2614,13 @@ async def knowledge_create(request):
     return render(
         request,
         "pages/knowledge_form.html",
-        {"categories": KNOWLEDGE_CATEGORIES, "errors": {}, "form_data": {}, "action": "Create"},
+        {
+            "categories": KNOWLEDGE_CATEGORIES,
+            "errors": {},
+            "form_data": {},
+            "entry": _BLANK_ENTRY,
+            "action": "Create",
+        },
     )
 
 
@@ -2682,7 +2671,7 @@ async def knowledge_edit(request, entry_id):
             def _update(eid):
                 from zebra_agent_web.api.models import KnowledgeEntryModel
 
-                KnowledgeEntryModel.objects.filter(id=eid).update(
+                KnowledgeEntryModel.objects.filter(id=eid, user_id=request.user.id).update(
                     category=category,
                     key=key,
                     value=value[:2000],

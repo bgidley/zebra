@@ -167,7 +167,7 @@ class TestGoalsHandler:
             code = await _goals_async(limit=5)
 
         assert code == 0
-        store.get_recent_runs.assert_awaited_once_with(limit=5)
+        store.get_recent_runs.assert_awaited_once_with(limit=5, system=True)
         out = capsys.readouterr().out
         assert "aaaabbbb" in out
         assert "First goal" in out

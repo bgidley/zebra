@@ -90,7 +90,8 @@ def health_check(request):
     async def _check():
         await agent_engine.ensure_initialized()
         wf_engine = engine.get_engine()
-        depth = await wf_engine.store.count_processes_by_state(ProcessState.CREATED)
+        # system: how long the shared queue is, a number
+        depth = await wf_engine.store.count_processes_by_state(ProcessState.CREATED, system=True)
         daemon_status = (
             "running" if _asgi._daemon_task and not _asgi._daemon_task.done() else "not_started"
         )
@@ -150,7 +151,7 @@ def metrics_view(request):
 
     try:
         store = engine.get_store()
-        depth = async_to_sync(store.count_processes_by_state)(ProcessState.CREATED)
+        depth = async_to_sync(store.count_processes_by_state)(ProcessState.CREATED, system=True)
         queue_depth.set(depth)
     except Exception:
         pass
@@ -483,18 +484,19 @@ def dream_cycle(request):
 
 
 @api_view(["GET"])
-async def runs_list(request):
+def runs_list(request):
     """List recent runs."""
-    await agent_engine.ensure_initialized()
-    metrics = agent_engine.get_metrics()
-
     limit = int(request.query_params.get("limit", 50))
     workflow_name = request.query_params.get("workflow")
 
-    if workflow_name:
-        runs = await metrics.get_runs_for_workflow(workflow_name, limit=limit)
-    else:
-        runs = await metrics.get_recent_runs(limit=limit)
+    async def _get():
+        await agent_engine.ensure_initialized()
+        metrics = agent_engine.get_metrics()
+        if workflow_name:
+            return await metrics.get_runs_for_workflow(workflow_name, limit=limit)
+        return await metrics.get_recent_runs(limit=limit)
+
+    runs = async_to_sync(_get)()
 
     serializer = WorkflowRunSerializer(
         [

@@ -59,6 +59,7 @@ steps will wait. See `specs/replay-debugger-design.md`.
 | `zebra/core/models.py` | Pydantic models (ProcessInstance, TaskInstance, etc.) |
 | `zebra/core/exceptions.py` | Custom exception hierarchy |
 | `zebra/storage/` | StateStore implementations |
+| `zebra/storage/viewer.py` | `viewer` / `system` on store reads (#242): `check_viewer`, `UNOWNED` |
 | `zebra/storage/memory.py` | InMemoryStore |
 | `zebra/storage/sqlite.py` | SQLiteStore |
 | `zebra/definitions/` | Workflow definition loading |

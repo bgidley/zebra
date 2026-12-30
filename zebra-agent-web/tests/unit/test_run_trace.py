@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import pytest
 from asgiref.sync import async_to_sync
 from zebra.core.engine import WorkflowEngine
@@ -15,9 +17,11 @@ from zebra.core.models import (
     TaskResult,
 )
 from zebra.storage.memory import InMemoryStore
+from zebra.storage.viewer import UNOWNED
 from zebra.tasks.base import ExecutionContext, TaskAction
 from zebra.tasks.registry import ActionRegistry
 from zebra_agent_web.api import run_trace
+from zebra_agent_web.middleware import _current_user_id_var
 
 
 class NoteAction(TaskAction):
@@ -185,6 +189,16 @@ def test_split_properties_puts_engine_keys_last():
 # =============================================================================
 
 
+@contextmanager
+def viewing_as(user_id):
+    """The request user, as CurrentUserMiddleware sets it."""
+    token = _current_user_id_var.set(user_id)
+    try:
+        yield
+    finally:
+        _current_user_id_var.reset(token)
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_django_store_journal_round_trip():
     from zebra_agent_web.storage import DjangoStore
@@ -192,15 +206,16 @@ async def test_django_store_journal_round_trip():
     store = DjangoStore()
     _, root = await _start_run(store)
 
-    (child,) = await store.list_child_processes(root.id)
-    events = await store.load_process_events([root.id, child.id])
+    (child,) = await store.list_child_processes(root.id, system=True)
+    events = await store.load_process_events([root.id, child.id], system=True)
     assert {e.process_id for e in events} == {root.id, child.id}
     assert [e.timestamp for e in events] == sorted(e.timestamp for e in events)
-    trace = await run_trace.build_trace(store, root)
+    with viewing_as(UNOWNED):
+        trace = await run_trace.build_trace(store, root)
     assert trace.current[0][-1] == "Ask the user"
 
     await store.delete_process(child.id)
-    assert await store.load_process_events([child.id]) == []
+    assert await store.load_process_events([child.id], system=True) == []
 
 
 @pytest.fixture
@@ -243,10 +258,11 @@ def test_trace_htmx_refresh_returns_only_the_tree(authenticated_client, started_
 
 
 @pytest.mark.django_db(transaction=True)
-def test_trace_properties_partial(authenticated_client, started_run):
+def test_trace_properties_partial(authenticated_client, started_run, test_user):
     from zebra_agent_web.storage import DjangoStore
 
-    trace = async_to_sync(run_trace.build_trace)(DjangoStore(), started_run)
+    with viewing_as(test_user.id):
+        trace = async_to_sync(run_trace.build_trace)(DjangoStore(), started_run)
     event_id = trace.root.steps[0].last_event_id
 
     response = authenticated_client.get(f"/processes/{started_run.id}/trace/{event_id}/properties/")

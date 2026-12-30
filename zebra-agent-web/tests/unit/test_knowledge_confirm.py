@@ -6,6 +6,7 @@ from django.http import Http404
 from zebra_agent.knowledge import KnowledgeEntry
 from zebra_agent_web.api import web_views
 from zebra_agent_web.knowledge_store import DjangoPersonalKnowledgeStore
+from zebra_agent_web.middleware import _current_user_id_var
 
 pytestmark = [pytest.mark.django_db(transaction=True)]
 
@@ -29,7 +30,9 @@ def rf(user):
         request._dont_enforce_csrf_checks = True
         return request
 
-    return _make
+    token = _current_user_id_var.set(user.id)  # as CurrentUserMiddleware does
+    yield _make
+    _current_user_id_var.reset(token)
 
 
 async def _add(user_id, key="employer", value="Acme", source="agent", confidence=0.5):
@@ -59,7 +62,7 @@ async def test_list_shows_source_confidence_and_confirm_for_agent_entries(user, 
 
 async def test_list_hides_deleted_entries(user, rf):
     entry = await _add(user.id, value="Hidden Corp")
-    await DjangoPersonalKnowledgeStore().soft_delete_entry(entry.id)
+    await DjangoPersonalKnowledgeStore().soft_delete_entry(entry.id, system=True)
 
     html = (await web_views.knowledge_list(rf("get", "/knowledge/"))).content.decode()
     assert "Hidden Corp" not in html
@@ -87,5 +90,5 @@ async def test_confirm_other_users_entry_is_404(user, rf):
 
     with pytest.raises(Http404):
         await web_views.knowledge_confirm(rf("post", "/x/"), entry.id)
-    unchanged = await DjangoPersonalKnowledgeStore().get_entry(entry.id)
+    unchanged = await DjangoPersonalKnowledgeStore().get_entry(entry.id, system=True)
     assert unchanged.source == "agent"

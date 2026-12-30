@@ -37,7 +37,7 @@ def _engine(pending: dict[ProcessState, list] | None = None):
     engine = MagicMock()
     engine.extras = {}
     engine.store.get_processes_by_state = AsyncMock(
-        side_effect=lambda state: pending.get(state, [])
+        side_effect=lambda state, system: pending.get(state, [])
     )
     engine.create_process = AsyncMock()
     engine.start_process = AsyncMock()

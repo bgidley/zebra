@@ -83,12 +83,12 @@ class DataExporter:
             manifest["sections"].append("processes")
 
             # memory.json
-            memory_data = await self._export_memory(memory_store)
+            memory_data = await self._export_memory(user_id, memory_store)
             zf.writestr("memory.json", _to_json(memory_data))
             manifest["sections"].append("memory")
 
             # metrics.json
-            metrics_data = await self._export_metrics(metrics_store)
+            metrics_data = await self._export_metrics(user_id, metrics_store)
             zf.writestr("metrics.json", _to_json(metrics_data))
             manifest["sections"].append("metrics")
 
@@ -123,12 +123,14 @@ class DataExporter:
             return {"processes": [], "note": "no_process_store"}
 
         try:
-            processes = await process_store.list_processes(include_completed=True)
+            processes = await process_store.list_processes(
+                include_completed=True, viewer=int(user_id)
+            )
             result = []
             for p in processes:
                 p_dict = _model_to_dict(p)
                 try:
-                    tasks = await process_store.load_tasks_for_process(p.id)
+                    tasks = await process_store.load_tasks_for_process(p.id, viewer=int(user_id))
                     p_dict["tasks"] = [_model_to_dict(t) for t in tasks]
                 except Exception as exc:
                     logger.warning("Could not load tasks for process %s: %s", p.id, exc)
@@ -139,14 +141,18 @@ class DataExporter:
             logger.warning("Failed to export processes: %s", exc)
             return {"processes": [], "error": str(exc)}
 
-    async def _export_memory(self, memory_store: MemoryStore | None) -> dict:
+    async def _export_memory(self, user_id: str | int, memory_store: MemoryStore | None) -> dict:
         """Export workflow memory and conceptual memory."""
         if memory_store is None:
             return {"workflow_memories": [], "conceptual_memories": [], "note": "no_memory_store"}
 
         try:
-            workflow_memories = await memory_store.get_recent_workflow_memories(limit=10_000)
-            conceptual_memories = await memory_store.get_conceptual_memories(limit=10_000)
+            workflow_memories = await memory_store.get_recent_workflow_memories(
+                limit=10_000, viewer=int(user_id)
+            )
+            conceptual_memories = await memory_store.get_conceptual_memories(
+                limit=10_000, viewer=int(user_id)
+            )
             return {
                 "workflow_memories": [e.to_dict() for e in workflow_memories],
                 "conceptual_memories": [e.to_dict() for e in conceptual_memories],
@@ -155,13 +161,13 @@ class DataExporter:
             logger.warning("Failed to export memory: %s", exc)
             return {"workflow_memories": [], "conceptual_memories": [], "error": str(exc)}
 
-    async def _export_metrics(self, metrics_store: MetricsStore | None) -> dict:
+    async def _export_metrics(self, user_id: str | int, metrics_store: MetricsStore | None) -> dict:
         """Export workflow run records."""
         if metrics_store is None:
             return {"runs": [], "note": "no_metrics_store"}
 
         try:
-            runs = await metrics_store.get_recent_runs(limit=100_000)
+            runs = await metrics_store.get_recent_runs(limit=100_000, viewer=int(user_id))
             runs_data = []
             for r in runs:
                 run_dict = {

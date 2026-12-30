@@ -21,6 +21,7 @@ from typing import Any
 
 from zebra.core.engine import WorkflowEngine
 from zebra.core.models import ProcessState, TaskState
+from zebra.storage.viewer import as_viewer
 from zebra_tasks.agent.project_context import is_project_run, shareable_feedback
 from zebra_tasks.agent.user_context import PROJECT_ID_KEY
 from zebra_tasks.compute.sandbox import describe_contract
@@ -271,7 +272,7 @@ class AgentLoop:
         waited = 0.0
 
         while waited < max_wait:
-            process = await self.engine.store.load_process(process.id)
+            process = await self.engine.store.load_process(process.id, system=True)
 
             if process.state == ProcessState.COMPLETE:
                 break
@@ -356,7 +357,7 @@ class AgentLoop:
 
     async def _failed_task_errors(self, process_id: str) -> str:
         """Summarise the errors of a process's FAILED tasks, for AgentResult.error."""
-        tasks = await self.engine.store.load_tasks_for_process(process_id)
+        tasks = await self.engine.store.load_tasks_for_process(process_id, system=True)
         errors = [
             f"{t.task_definition_id}: {t.error or 'failed (no error recorded)'}"
             for t in tasks
@@ -364,25 +365,27 @@ class AgentLoop:
         ]
         return "; ".join(errors) or "Workflow failed"
 
-    async def record_rating(self, run_id: str, rating: int) -> None:
-        """Record a user rating for a run.
+    async def record_rating(self, run_id: str, rating: int, viewer: int | None = None) -> None:
+        """Record *viewer*'s rating of their run (the request's user when omitted).
 
         A rating of 1 or 2 flags a bad outcome: a postmortem is written in the
         background so the rating returns at once (#175).
         """
-        await self.metrics.update_rating(run_id, rating)
+        await self.metrics.update_rating(run_id, rating, viewer=viewer)
         if rating <= LOW_RATING_MAX and self.memory is not None:
-            task = asyncio.create_task(self._low_rating_postmortem(run_id, rating))
+            task = asyncio.create_task(self._low_rating_postmortem(run_id, rating, viewer))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
 
-    async def _low_rating_postmortem(self, run_id: str, rating: int) -> None:
+    async def _low_rating_postmortem(self, run_id: str, rating: int, viewer: int | None) -> None:
         """Write a ``low_rating`` postmortem for a run, with the user's feedback."""
         try:
-            run = await self.metrics.get_run(run_id)
-            if run is None or await self.memory.get_postmortem_by_run_id(run_id) is not None:
+            run = await self.metrics.get_run(run_id, viewer=viewer)
+            if run is None or (
+                await self.memory.get_postmortem_by_run_id(run_id, viewer=viewer) is not None
+            ):
                 return
-            memory_entry = await self.memory.get_workflow_memory_by_run_id(run_id)
+            memory_entry = await self.memory.get_workflow_memory_by_run_id(run_id, viewer=viewer)
         except Exception as e:  # noqa: BLE001 - advisory
             logger.warning("Low-rating postmortem for %s skipped: %s", run_id, e)
             return
@@ -401,8 +404,8 @@ class AgentLoop:
             },
         )
 
-    async def record_feedback(self, run_id: str, feedback: str) -> bool:
-        """Record user feedback on the workflow memory entry for a run.
+    async def record_feedback(self, run_id: str, feedback: str, viewer: int | None = None) -> bool:
+        """Record *viewer*'s feedback on the memory of their run (default: the request's user).
 
         After persisting the feedback, triggers an async conceptual memory
         refresh so the index immediately reflects the user's correction. Runs in a
@@ -412,12 +415,12 @@ class AgentLoop:
         """
         if self.memory is None:
             return False
-        found = await self.memory.update_user_feedback(run_id, feedback)
+        found = await self.memory.update_user_feedback(run_id, feedback, viewer=viewer)
         if found:
             if await is_project_run(self.engine.extras, run_id):
                 logger.info("Run %s is in a project: conceptual memory not refreshed", run_id)
                 return found
-            entry = await self.memory.get_workflow_memory_by_run_id(run_id)
+            entry = await self.memory.get_workflow_memory_by_run_id(run_id, viewer=viewer)
             if entry is not None:
                 asyncio.create_task(self._refresh_conceptual_memory(entry, feedback))
         return found
@@ -434,14 +437,17 @@ class AgentLoop:
             from zebra_tasks.llm.base import Message
             from zebra_tasks.llm.client import get_llm
 
-            wf_memories = await self.memory.get_workflow_memories(entry.workflow_name, limit=5)
+            viewer = as_viewer(entry.user_id)
+            wf_memories = await self.memory.get_workflow_memories(
+                entry.workflow_name, limit=5, viewer=viewer
+            )
             ratings = [m.rating for m in wf_memories if m.rating is not None]
             avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else None
             use_count = len(wf_memories)
             user_feedbacks = await shareable_feedback(wf_memories, self.engine.extras)
 
-            existing_context = await self.memory.get_conceptual_context_for_llm()
-            existing_entries = await self.memory.get_conceptual_memories(limit=50)
+            existing_context = await self.memory.get_conceptual_context_for_llm(viewer=viewer)
+            existing_entries = await self.memory.get_conceptual_memories(limit=50, viewer=viewer)
 
             status = "SUCCESS" if entry.success else "FAILURE"
             prompt = (
@@ -495,6 +501,7 @@ class AgentLoop:
                     input_tokens=response.usage.input_tokens,
                     output_tokens=response.usage.output_tokens,
                     model=response.model or "",
+                    user_id=entry.user_id,
                 )
             except Exception:  # noqa: BLE001 - spend bookkeeping never stops the refresh
                 logger.warning("Could not record LLM spend", exc_info=True)
@@ -544,12 +551,14 @@ class AgentLoop:
                     anti_patterns=anti_patterns or existing_entry.anti_patterns,
                     last_updated=datetime.now(UTC),
                     tokens=existing_entry.tokens,
+                    user_id=existing_entry.user_id,
                 )
             else:
                 updated_entry = ConceptualMemoryEntry.create(
                     concept=concept_label,
                     recommended_workflows=recommended,
                     anti_patterns=anti_patterns,
+                    user_id=entry.user_id,
                 )
 
             await self.memory.save_conceptual_memory(updated_entry)
@@ -647,7 +656,7 @@ class AgentLoop:
             waited = 0.0
 
             while waited < max_wait:
-                process = await self.engine.store.load_process(process.id)
+                process = await self.engine.store.load_process(process.id, system=True)
 
                 if process.state == ProcessState.COMPLETE:
                     break

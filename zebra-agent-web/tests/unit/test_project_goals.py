@@ -479,7 +479,7 @@ async def test_project_rows_deleted_before_a_queued_goal_starts(zebra):
 
     await zebra.engine.start_process(process.id)
 
-    process = await store.load_process(process.id)
+    process = await store.load_process(process.id, system=True)
     assert process.state == ProcessState.FAILED
     assert "project no longer exists" in process.properties["__error__"]
     assert zebra.llm.prompts == []

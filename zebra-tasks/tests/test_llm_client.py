@@ -160,6 +160,7 @@ async def test_llm_with_context_writes_the_spend_ledger(fake):
             "output_tokens": 5,
             "model": "vendor/picked",
             "process_id": "proc-1",
+            "user_id": None,
         }
     ]
 

@@ -129,7 +129,7 @@ async def test_django_store_keeps_route_and_large_values():
         )
     )
 
-    (loaded,) = await store.load_process_events(["p1"])
+    (loaded,) = await store.load_process_events(["p1"], system=True)
     assert loaded.next_route == "approved"
     assert loaded.changed["under"] == under
     assert loaded.changed["at_cap"] == at_cap
@@ -152,7 +152,7 @@ async def test_django_store_reads_a_blank_route_as_none():
         next_route="",
     )
 
-    (loaded,) = await DjangoStore().load_process_events(["p2"])
+    (loaded,) = await DjangoStore().load_process_events(["p2"], system=True)
     assert loaded.next_route is None
 
 
@@ -221,7 +221,7 @@ async def test_replay_form_starts_a_replay_and_opens_its_trace(
     replay_id = response["Location"].split("/")[2]
     assert replay_id != original_id
     await asyncio.gather(*web_views._active_tasks.values())
-    replayed = await engine.store.load_process(replay_id)
+    replayed = await engine.store.load_process(replay_id, system=True)
     assert replayed.state == ProcessState.FAILED
     assert CALLS == ["spend", "boom"]
 

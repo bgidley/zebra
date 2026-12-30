@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from django.template.loader import render_to_string
+from zebra.storage.viewer import UNOWNED
 from zebra_agent_web.api import thoughts as thoughts_mod
 from zebra_agent_web.api.thoughts import Thought, recent_thoughts, thoughts_for_process
 
@@ -145,8 +146,10 @@ def _process(pid, props, *, parent=None, user_id=None, minutes_ago=0):
 
 
 @pytest.mark.django_db(transaction=True)
-async def test_recent_thoughts_newest_run_first_skipping_quiet_and_children():
+async def test_recent_thoughts_newest_run_first_skipping_quiet_and_children(monkeypatch):
     from asgiref.sync import sync_to_async
+
+    monkeypatch.setattr("zebra_agent_web.scoping.get_current_user_id", lambda: UNOWNED)
 
     newer = {"goal": "Newer goal", "run_id": "run-2", **FULL_RUN}
     newer["goal"], newer["run_id"] = "Newer goal", "run-2"
@@ -179,7 +182,7 @@ async def test_recent_thoughts_respects_limit_and_user(monkeypatch):
     await sync_to_async(_process)(
         "theirs", {"selection": {"voice": "not yours"}}, user_id=2, minutes_ago=0
     )
-    monkeypatch.setattr("zebra_agent_web.middleware.get_current_user_id", lambda: 1)
+    monkeypatch.setattr("zebra_agent_web.scoping.get_current_user_id", lambda: 1)
 
     feed = await recent_thoughts(limit=2)
 
@@ -192,7 +195,7 @@ async def test_recent_thoughts_empty_for_user_without_runs(monkeypatch):
     from asgiref.sync import sync_to_async
 
     await sync_to_async(_process)("someone-else", FULL_RUN, user_id=2)
-    monkeypatch.setattr("zebra_agent_web.middleware.get_current_user_id", lambda: 99)
+    monkeypatch.setattr("zebra_agent_web.scoping.get_current_user_id", lambda: 99)
 
     assert await recent_thoughts() == []
 
@@ -203,6 +206,7 @@ async def test_recent_thoughts_skips_unparseable_rows(monkeypatch):
         return [("{not json", None), (json.dumps(FULL_RUN), None)]
 
     monkeypatch.setattr(thoughts_mod, "_recent_root_process_rows", rows)
+    monkeypatch.setattr("zebra_agent_web.scoping.get_current_user_id", lambda: UNOWNED)
 
     feed = await recent_thoughts()
 

@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from zebra.core.models import ProcessState, TaskInstance, TaskResult
+from zebra.storage.viewer import as_viewer
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.user_context import PROJECT_ID_KEY
@@ -174,7 +175,9 @@ class StoreLearnedKnowledgeAction(TaskAction):
             elif (
                 update_agent_entries
                 and outcome["existing_source"] == "agent"
-                and await self._update_in_place(store, outcome["entry_id"], c, confidence)
+                and await self._update_in_place(
+                    store, as_viewer(user_id), outcome["entry_id"], c, confidence
+                )
             ):
                 result["updated"].append({**summary, "previous_value": outcome["existing_value"]})
             else:
@@ -201,11 +204,11 @@ class StoreLearnedKnowledgeAction(TaskAction):
 
     @staticmethod
     async def _update_in_place(
-        store: Any, entry_id: str, candidate: dict[str, Any], confidence: float
+        store: Any, viewer: int, entry_id: str, candidate: dict[str, Any], confidence: float
     ) -> bool:
         """Overwrite an agent-sourced entry with a newer agent observation; True if done."""
         try:
-            entry = await store.get_entry(entry_id)
+            entry = await store.get_entry(entry_id, viewer=viewer)
             if entry is None or entry.source != "agent":
                 return False
             now = datetime.now(UTC)
@@ -231,7 +234,9 @@ class StoreLearnedKnowledgeAction(TaskAction):
         """Start a Resolve Knowledge Contradiction process; return its id ("" if not started)."""
         marker = f"{entry_id}:{candidate['value']}"
         try:
-            for proc in await context.store.get_processes_by_state(ProcessState.RUNNING):
+            for proc in await context.store.get_processes_by_state(
+                ProcessState.RUNNING, viewer=as_viewer(user_id)
+            ):
                 if (proc.properties or {}).get(CONTRADICTION_MARKER) == marker:
                     logger.info("Contradiction for %s already awaiting the user", entry_id)
                     return proc.id

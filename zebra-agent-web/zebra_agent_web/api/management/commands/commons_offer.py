@@ -32,8 +32,8 @@ class Command(BaseCommand):
         async def run() -> dict:
             owner, *_ = await resolve_commons_owner()
             process_id = await start_offer(options["name"], user_id=owner)
-            status = await workflow_status(engine_module.get_engine(), process_id)
-            process = await engine_module.get_store().load_process(process_id)
+            status = await workflow_status(engine_module.get_engine(), process_id, system=True)
+            process = await engine_module.get_store().load_process(process_id, system=True)
             status["result"] = (process.properties or {}).get("commons_offer_result")
             return status
 

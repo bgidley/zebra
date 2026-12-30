@@ -178,7 +178,7 @@ async def test_linked_state_for_a_run_page_uses_metrics():
     )
 
     class _Metrics:
-        async def get_run(self, run_id):
+        async def get_run(self, run_id, **_who):
             return run if run_id == "run-1" else None
 
     linked = await bug_reports.linked_state(
@@ -192,7 +192,7 @@ async def test_linked_state_for_a_run_page_uses_metrics():
 
 async def test_linked_state_failure_is_a_note_not_an_error():
     class _BrokenStore:
-        async def load_process(self, process_id):
+        async def load_process(self, process_id, **_who):
             raise RuntimeError("db down")
 
     linked = await bug_reports.linked_state(
@@ -263,7 +263,7 @@ class _StubLibrary:
 
 
 class _NoRunsMetrics:
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
 

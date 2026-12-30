@@ -206,7 +206,8 @@ async def load_session(store: StateStore, token: str | None) -> ProcessInstance 
     if parsed is None:
         return None
     process_id, nonce = parsed
-    process = await store.load_process(process_id)
+    # system: found by its secret session token, not by a user
+    process = await store.load_process(process_id, system=True)
     if process is None:
         return None
     props = process.properties or {}
@@ -227,7 +228,7 @@ async def _update_properties(store: StateStore, process_id: str, changes: dict[s
     for _attempt in range(20):
         async with store.lock(process_id, owner, timeout_seconds=10) as acquired:
             if acquired:
-                process = await store.load_process(process_id)
+                process = await store.load_process(process_id, system=True)
                 if process is None:
                     raise OnboardingRefused("This session no longer exists.", 404)
                 process.properties.update(changes)
@@ -247,7 +248,7 @@ async def rotate_nonce(store: StateStore, process_id: str) -> str:
 async def forget_session(engine: WorkflowEngine, process_id: str) -> None:
     """End the visitor's session: invalidate its token, then fail the process."""
     await rotate_nonce(engine.store, process_id)
-    process = await engine.store.load_process(process_id)
+    process = await engine.store.load_process(process_id, system=True)
     if process is not None and process.state.value in _LIVE_STATES:
         await engine.fail_process(process_id, "The visitor ended this onboarding session")
 
@@ -558,7 +559,7 @@ async def wizard_state(store: StateStore, process: ProcessInstance) -> WizardSta
         state.status = "ended"
         state.ended_reason = str((process.properties or {}).get("__error__") or "")
     else:
-        tasks = await store.load_tasks_for_process(process.id)
+        tasks = await store.load_tasks_for_process(process.id, system=True)
         ready = [
             t
             for t in tasks

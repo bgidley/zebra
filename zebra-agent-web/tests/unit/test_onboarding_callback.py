@@ -599,8 +599,8 @@ async def test_two_concurrent_callbacks_complete_once(monkeypatch):
     # the token unused
     real_load = engine.store.load_process
 
-    async def slow_load(process_id):
-        loaded = await real_load(process_id)
+    async def slow_load(process_id, **who):
+        loaded = await real_load(process_id, **who)
         await asyncio.sleep(0.02)
         return loaded.model_copy(deep=True) if loaded else loaded
 

@@ -56,6 +56,7 @@ async def record_spend(context: ExecutionContext, response: LLMResponse) -> None
     if metrics is None:
         return
     usage = response.usage
+    user_id = await _owner(context)
     try:
         await metrics.record_llm_spend(
             cost=usage.cost_usd or 0.0,
@@ -63,6 +64,21 @@ async def record_spend(context: ExecutionContext, response: LLMResponse) -> None
             output_tokens=usage.output_tokens,
             model=response.model or "",
             process_id=getattr(context.process, "id", None),
+            user_id=user_id,
         )
     except Exception:  # noqa: BLE001 - spend bookkeeping never fails the call
         logger.warning("Could not record LLM spend", exc_info=True)
+
+
+async def _owner(context: ExecutionContext) -> int | None:
+    """Whose goal the call was for; None (nobody's) when that cannot be told.
+
+    The budget needs the row whoever it belongs to, so a failed lookup never drops it.
+    """
+    from zebra_tasks.agent.user_context import owner_id  # imports the LLM client
+
+    try:
+        return await owner_id(context)
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not tell whose LLM call this was", exc_info=True)
+        return None

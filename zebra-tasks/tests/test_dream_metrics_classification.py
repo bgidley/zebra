@@ -28,6 +28,7 @@ def task():
 @pytest.fixture
 def context():
     ctx = MagicMock()
+    ctx.store.process_owner = AsyncMock(return_value=None)
     ctx.process.properties = {}
     ctx.extras = {}
     ctx.set_process_property = MagicMock(

@@ -152,11 +152,12 @@ async def _history_row(
     try:
         process = None
         if goal.process_id:
-            process = await engine.store.load_process(goal.process_id)
+            # system: the goal is the user's and names both; another's are refused below
+            process = await engine.store.load_process(goal.process_id, system=True)
             if process is not None and process.properties.get("__user_id__") not in (None, user_id):
                 logger.warning("Process %s of a project goal has another owner", process.id)
                 process = None
-        run = await metrics.get_run(goal.run_id)
+        run = await metrics.get_run(goal.run_id, system=True)
         if run is not None and run.user_id not in (None, user_id):
             logger.warning("Run %s of a project goal has another owner", goal.run_id)
             run = None
@@ -200,7 +201,8 @@ def _unlinked_outcome(created_at: datetime) -> GoalOutcome:
 
 async def _needs_review(engine: WorkflowEngine, process_id: str) -> bool:
     """Whether crash recovery left a step of this goal for a person to check (#130)."""
-    for task in await engine.store.get_running_tasks():
+    # system: walks up from flagged tasks to one process the caller has already checked
+    for task in await engine.store.get_running_tasks(system=True):
         if not task.properties.get(MANUAL_REVIEW_FLAG):
             continue
         current, seen = task.process_id, set()
@@ -208,7 +210,7 @@ async def _needs_review(engine: WorkflowEngine, process_id: str) -> bool:
             if current == process_id:
                 return True
             seen.add(current)
-            process = await engine.store.load_process(current)
+            process = await engine.store.load_process(current, system=True)
             current = process.parent_process_id if process is not None else None
     return False
 

@@ -16,6 +16,8 @@ from django.db import transaction
 from zebra_agent.profile import ValuesProfileVersion
 from zebra_agent.storage.interfaces import ProfileStore
 
+from zebra_agent_web.scoping import resolve_viewer, visible_to
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,7 +83,10 @@ class DjangoProfileStore(ProfileStore):
 
         return await _fetch()
 
-    async def get_version(self, version_id: str) -> ValuesProfileVersion | None:
+    async def get_version(
+        self, version_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> ValuesProfileVersion | None:
+        viewer = resolve_viewer(viewer, system, "profile.get_version")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -89,7 +94,9 @@ class DjangoProfileStore(ProfileStore):
             from zebra_agent_web.api.models import ValuesProfileVersionModel
 
             try:
-                row = ValuesProfileVersionModel.objects.get(id=version_id)
+                row = visible_to(
+                    ValuesProfileVersionModel.objects.all(), viewer, "profile__user_id"
+                ).get(id=version_id)
             except ValuesProfileVersionModel.DoesNotExist:
                 return None
             return _to_dataclass(row)

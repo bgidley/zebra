@@ -64,8 +64,10 @@ class TestDjangoPostmortemStore:
         assert stored.voice.startswith("I kept hitting")
         assert stored.confidence == 0.8
         assert stored.user_id == 1
-        assert (await store.get_postmortem_by_run_id("run-2")).goal == "Other user's goal"
-        assert await store.get_postmortem_by_run_id("missing") is None
+        assert (
+            await store.get_postmortem_by_run_id("run-2", system=True)
+        ).goal == "Other user's goal"
+        assert await store.get_postmortem_by_run_id("missing", system=True) is None
 
     async def test_second_postmortem_for_a_run_is_ignored(self):
         """Racing triggers (daemon timeout + low rating) keep one postmortem per run."""
@@ -74,7 +76,7 @@ class TestDjangoPostmortemStore:
         await store.add_postmortem(_entry(lesson="second"))
 
         assert await PostmortemModel.objects.filter(run_id="run-1").acount() == 1
-        assert (await store.get_postmortem_by_run_id("run-1")).lesson == "first"
+        assert (await store.get_postmortem_by_run_id("run-1", system=True)).lesson == "first"
 
     async def test_postmortems_without_a_run_are_all_kept(self):
         """No run id is stored as NULL, which the unique constraint allows many of."""
@@ -83,14 +85,14 @@ class TestDjangoPostmortemStore:
         await store.add_postmortem(_entry(run_id="", lesson="second"))
 
         assert await PostmortemModel.objects.filter(run_id__isnull=True).acount() == 2
-        assert {e.run_id for e in await store.get_recent_postmortems()} == {""}
+        assert {e.run_id for e in await store.get_recent_postmortems(system=True)} == {""}
 
     async def test_search_falls_back_to_keywords_off_oracle(self):
         store = DjangoMemoryStore()
         await store.add_postmortem(_entry())
         await store.add_postmortem(_entry(run_id="run-2", goal="Plan a pension", lesson="Ask"))
 
-        found = await store.search_postmortems("Summarise the news", limit=3)
+        found = await store.search_postmortems("Summarise the news", limit=3, system=True)
 
         assert [e.run_id for e in found] == ["run-1"]
 

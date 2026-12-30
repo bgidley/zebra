@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
+from zebra.storage.viewer import owned_by
+
 from zebra_agent.storage.interfaces import TrustStore
 
 logger = logging.getLogger(__name__)
@@ -271,10 +273,16 @@ class InMemoryTrustStore(TrustStore):
         return sorted(suggestions, key=lambda s: s.created_at, reverse=True)
 
     async def resolve_suggestion(
-        self, suggestion_id: str, approve: bool, resolved_by: str
+        self,
+        suggestion_id: str,
+        approve: bool,
+        resolved_by: str,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> TrustSuggestion:
         suggestion = self._suggestions.get(suggestion_id)
-        if suggestion is None:
+        if suggestion is None or not owned_by(suggestion.user_id, viewer):
             raise ValueError(f"Unknown trust suggestion {suggestion_id!r}")
         if suggestion.status != SUGGESTION_PENDING:
             raise ValueError(f"Trust suggestion {suggestion_id!r} is already {suggestion.status}")

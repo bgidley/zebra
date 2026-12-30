@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 from asgiref.sync import sync_to_async
 from zebra_agent.storage.interfaces import PersonalKnowledgeStore
 
+from zebra_agent_web.scoping import resolve_viewer, visible_to
+
 if TYPE_CHECKING:
     from zebra_agent.knowledge import KnowledgeEntry
 
@@ -90,7 +92,7 @@ class DjangoPersonalKnowledgeStore(PersonalKnowledgeStore):
         def _update() -> None:
             from zebra_agent_web.api.models import KnowledgeEntryModel
 
-            KnowledgeEntryModel.objects.filter(id=entry.id).update(
+            KnowledgeEntryModel.objects.filter(id=entry.id, user_id=entry.user_id).update(
                 category=entry.category,
                 key=entry.key,
                 value=entry.value,
@@ -103,21 +105,26 @@ class DjangoPersonalKnowledgeStore(PersonalKnowledgeStore):
 
         await _update()
 
-    async def soft_delete_entry(self, entry_id: str) -> bool:
+    async def soft_delete_entry(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> bool:
+        viewer = resolve_viewer(viewer, system, "knowledge.soft_delete_entry")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _soft_delete() -> bool:
             from zebra_agent_web.api.models import KnowledgeEntryModel
 
-            updated = KnowledgeEntryModel.objects.filter(
-                id=entry_id, deleted_at__isnull=True
-            ).update(deleted_at=datetime.now(UTC))
+            rows = KnowledgeEntryModel.objects.filter(id=entry_id, deleted_at__isnull=True)
+            updated = visible_to(rows, viewer).update(deleted_at=datetime.now(UTC))
             return updated > 0
 
         return await _soft_delete()
 
-    async def get_entry(self, entry_id: str) -> KnowledgeEntry | None:
+    async def get_entry(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> KnowledgeEntry | None:
+        viewer = resolve_viewer(viewer, system, "knowledge.get_entry")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -125,7 +132,7 @@ class DjangoPersonalKnowledgeStore(PersonalKnowledgeStore):
             from zebra_agent_web.api.models import KnowledgeEntryModel
 
             try:
-                row = KnowledgeEntryModel.objects.get(id=entry_id)
+                row = visible_to(KnowledgeEntryModel.objects.all(), viewer).get(id=entry_id)
                 return _to_dataclass(row)
             except KnowledgeEntryModel.DoesNotExist:
                 return None
@@ -190,7 +197,9 @@ class DjangoPersonalKnowledgeStore(PersonalKnowledgeStore):
             except Exception as e:  # noqa: BLE001 - retrieval must degrade, not fail the goal
                 logger.warning("Vector knowledge search failed, using keyword ranking: %s", e)
                 return None
-            rows = {r.id: r for r in KnowledgeEntryModel.objects.filter(id__in=ids)}
+            rows = {
+                r.id: r for r in KnowledgeEntryModel.objects.filter(id__in=ids, user_id=user_id)
+            }
             return [_to_dataclass(rows[i]) for i in ids if i in rows]
 
         found = await _search()

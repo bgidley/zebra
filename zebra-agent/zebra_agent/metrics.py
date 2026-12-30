@@ -29,12 +29,15 @@ MAX_RUN_PROCESSES = 500
 
 
 async def run_process_ids(store: StateStore, root_id: str) -> list[str]:
-    """The run's root process and every descendant (subflows, tool calls), breadth first."""
+    """The run's root process and every descendant (subflows, tool calls), breadth first.
+
+    Reads as ``system``: ids only, of a tree the caller has already got hold of (#242).
+    """
     ids, frontier = [root_id], [root_id]
     while frontier and len(ids) < MAX_RUN_PROCESSES:
         children = []
         for process_id in frontier:
-            children.extend(c.id for c in await store.list_child_processes(process_id))
+            children.extend(c.id for c in await store.list_child_processes(process_id, system=True))
         ids.extend(children)
         frontier = children
     return ids[:MAX_RUN_PROCESSES]
@@ -80,7 +83,9 @@ async def record_run_totals(
     try:
         totals = None
         if store is not None:
-            totals = await metrics.get_spend_for_processes(await run_process_ids(store, process.id))
+            totals = await metrics.get_spend_for_processes(
+                await run_process_ids(store, process.id), system=True
+            )
         if totals is None:
             history = props.get("__token_history__") or []
             child = props.get("execution_result") or {}

@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from zebra.storage.viewer import UNOWNED
 
 
 @pytest.fixture
@@ -28,6 +29,7 @@ def mock_task():
 def mock_context():
     """Create a mock execution context."""
     context = MagicMock()
+    context.store.process_owner = AsyncMock(return_value=None)
     context.process = MagicMock()
     context.process.id = "process-1"
     context.process.properties = {}
@@ -125,7 +127,7 @@ class TestConsultMemoryAction:
 
         assert result.success is True
         mock_memory_store.search_conceptual_memories.assert_awaited_once_with(
-            "analyze my code", limit=10
+            "analyze my code", limit=10, viewer=UNOWNED
         )
         assert result.output["shortlist"] == ["analyze_code", "brainstorm"]
         assert result.output["has_memory"] is True
@@ -162,7 +164,7 @@ class TestConsultMemoryAction:
         result = await ConsultMemoryAction().run(mock_task, mock_context)
 
         mock_memory_store.search_workflow_memories.assert_awaited_once_with(
-            "plan a weekend in Rome", limit=5
+            "plan a weekend in Rome", limit=5, viewer=UNOWNED
         )
         assert result.output["shortlist"] == ["Trip Planner"]
         context = result.output["memory_context"]

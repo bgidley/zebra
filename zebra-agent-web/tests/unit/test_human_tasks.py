@@ -284,7 +284,7 @@ class _StubMetricsStore:
     async def get_recent_runs(self, limit=10):
         return []
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
     async def get_task_executions(self, run_id):
@@ -514,7 +514,7 @@ class _ConfigurableMetricsStore:
     async def get_recent_runs(self, limit=10):
         return self._completed[:limit]
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return next((r for r in self._completed if r.id == run_id), None)
 
     async def get_task_executions(self, run_id):
@@ -1033,7 +1033,7 @@ class TestAPITaskComplete:
 class _StubMetricsStoreEmpty:
     """Metrics store stub that returns None for all runs (simulates missing record)."""
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
     async def get_task_executions(self, run_id):
@@ -1128,7 +1128,7 @@ class _StubMetricsStoreWithRun:
     def __init__(self, run):
         self._run = run
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         if run_id == self._run.id:
             return self._run
         return None

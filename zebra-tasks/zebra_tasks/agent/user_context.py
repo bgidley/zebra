@@ -8,6 +8,13 @@ still find the user, and so everything a project goal starts can be found by its
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from zebra.storage.viewer import UNOWNED
+
+if TYPE_CHECKING:
+    from zebra.tasks.base import ExecutionContext
+
 PROJECT_ID_KEY = "__project_id__"
 
 #: The user's own goal, on a process whose ``goal`` has project text appended (#361).
@@ -44,3 +51,27 @@ def copy_user_properties(source: dict, target: dict) -> None:
     for key in USER_PROPERTY_KEYS:
         if key in source:
             target[key] = source[key]
+
+
+async def process_viewer(context: ExecutionContext) -> int:
+    """The user this process works for: the viewer of its store reads (#242).
+
+    That is its root process's user, as the store has it. A process nobody owns reads only
+    what nobody owns (``UNOWNED``), never everybody's rows.
+    """
+    return await context.store.process_owner(context.process) or UNOWNED
+
+
+async def owner_id(context: ExecutionContext) -> int | None:
+    """``process_viewer`` as the ``user_id`` to store on a new row; None when nobody's."""
+    return await process_viewer(context) or None
+
+
+async def maintenance_scope(context: ExecutionContext) -> dict[str, int | bool]:
+    """Read arguments for upkeep over every user's rows (the dream cycle, compaction).
+
+    Only the Zebra's own processes, which carry no user, get ``system=True``. The same
+    action in a user's workflow sees that user's rows, so it cannot be used to read others'.
+    """
+    viewer = await process_viewer(context)
+    return {"system": True} if viewer == UNOWNED else {"viewer": viewer}

@@ -17,6 +17,7 @@ from zebra_tasks.agent.continuation_analysis import (
     empty_continuation_analysis,
 )
 from zebra_tasks.agent.run_kinds import GOAL_RUN, SYSTEM_RUN, SYSTEM_TAG, TOOL_RUN, run_kind
+from zebra_tasks.agent.user_context import maintenance_scope
 from zebra_tasks.agent.zebra_source import is_expected_miss
 
 logger = logging.getLogger(__name__)
@@ -264,7 +265,12 @@ class MetricsAnalyzerAction(TaskAction):
                 context.extras.get("__workflow_library__")
             )
             analysis = await self._analyze_metrics(
-                metrics_store, days, min_runs, min_continuations, system_workflows
+                metrics_store,
+                days,
+                min_runs,
+                min_continuations,
+                system_workflows,
+                scope=await maintenance_scope(context),
             )
             context.set_process_property(output_key, analysis)
             return TaskResult.ok(output=analysis)
@@ -289,13 +295,15 @@ class MetricsAnalyzerAction(TaskAction):
         min_runs: int,
         min_continuations: int = 2,
         system_workflows: set[str] | None = None,
+        scope: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Perform the actual metrics analysis using the MetricsStore interface."""
+        scope = scope or {}
         cutoff_date = datetime.now() - timedelta(days=days)
 
         # Fetch data via the abstract MetricsStore interface
-        recent_runs = await metrics_store.get_runs_since(cutoff_date)
-        all_stats = await metrics_store.get_all_stats()
+        recent_runs = await metrics_store.get_runs_since(cutoff_date, **scope)
+        all_stats = await metrics_store.get_all_stats(**scope)
 
         # Convert runs to dicts for downstream processing
         run_dicts = self._runs_to_dicts(recent_runs)
@@ -307,7 +315,7 @@ class MetricsAnalyzerAction(TaskAction):
         miss_ids = {r["id"] for r in tool_runs if not r["success"] and is_expected_miss(r["error"])}
 
         continuation_analysis = await self._gather_continuations(
-            metrics_store, cutoff_date, min_continuations
+            metrics_store, cutoff_date, min_continuations, scope
         )
         continued_ids = set(continuation_analysis["continued_run_ids"])
 
@@ -458,12 +466,15 @@ class MetricsAnalyzerAction(TaskAction):
         return stats
 
     async def _gather_continuations(
-        self, metrics_store: Any, cutoff: datetime, min_continuations: int
+        self, metrics_store: Any, cutoff: datetime, min_continuations: int, scope: dict[str, Any]
     ) -> dict[str, Any]:
         """Analyse continuation chains; never fail the wider analysis (F136)."""
         try:
             return await analyze_continuations(
-                metrics_store, cutoff, min_continuations_for_proposal=min_continuations
+                metrics_store,
+                cutoff,
+                min_continuations_for_proposal=min_continuations,
+                scope=scope,
             )
         except Exception as e:
             logger.warning("Continuation analysis skipped: %s", e)

@@ -34,6 +34,7 @@ from typing import Any
 from zebra.core.models import ProcessState, TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import maintenance_scope
 from zebra_tasks.commons.supervised import commons_stop_reason
 from zebra_tasks.knowledge.extract import resolve_raw
 
@@ -260,7 +261,8 @@ class CommonsDreamAction(TaskAction):
                 continue
             names[listed.name] = None
         for name in names:
-            stats = await metrics.get_stats(name)
+            # system: counts of a shared workflow, and only the owner is asked about offers
+            stats = await metrics.get_stats(name, system=True)
             runs = stats.total_runs if stats else 0
             if runs < MIN_RUNS_TO_OFFER:
                 report.skip("offer", name, f"only {runs} run(s), I offer from {MIN_RUNS_TO_OFFER}")
@@ -319,7 +321,9 @@ class CommonsDreamAction(TaskAction):
 
     async def _open_offer_names(self, context: ExecutionContext, library: Any) -> set[str]:
         definition = library.get_workflow(OFFER_WORKFLOW)
-        processes = await context.engine.store.list_processes(definition_id=definition.id)
+        processes = await context.engine.store.list_processes(
+            definition_id=definition.id, **await maintenance_scope(context)
+        )
         return {
             str((p.properties or {}).get("workflow_name"))
             for p in processes
@@ -423,7 +427,7 @@ class CommonsDreamAction(TaskAction):
             engine, library.get_workflow(workflow), entry="dream_cycle", properties=properties
         )
         await engine.start_process(process.id)
-        current = await engine.store.load_process(process.id)
+        current = await engine.store.load_process(process.id, system=True)
         props = (current.properties if current else None) or {}
         result = props.get("commons_offer_result")
         if current is not None and current.state == ProcessState.FAILED:
@@ -608,7 +612,10 @@ class CommonsDreamAction(TaskAction):
         store = context.engine.store
         definition = library.get_workflow(IMPORT_WORKFLOW)
         since = _start_of_day(datetime.now(UTC))
-        processes = await store.list_processes(definition_id=definition.id, include_completed=True)
+        # system: a cap on the shared budget, so it adds up everybody's
+        processes = await store.list_processes(
+            definition_id=definition.id, include_completed=True, system=True
+        )
         total = 0.0
         for p in processes:
             created = p.created_at if p.created_at.tzinfo else p.created_at.replace(tzinfo=UTC)
@@ -616,7 +623,9 @@ class CommonsDreamAction(TaskAction):
                 continue
             totals = None
             if metrics is not None:
-                totals = await metrics.get_spend_for_processes(await run_process_ids(store, p.id))
+                totals = await metrics.get_spend_for_processes(
+                    await run_process_ids(store, p.id), system=True
+                )
             if totals is not None:
                 total += float(totals[0] or 0.0)
             else:
