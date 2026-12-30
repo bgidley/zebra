@@ -30,6 +30,11 @@ def get_current_user_id() -> int | None:
     return _current_user_id_var.get()
 
 
+def set_current_user_id(user_id: int | None) -> None:
+    """Scope the stores to a user for the rest of this task (WebSocket consumers)."""
+    _current_user_id_var.set(user_id)
+
+
 User = get_user_model()
 
 _SETUP_URL = "/auth/setup/"

@@ -160,9 +160,12 @@ async def test_previous_run_context_ignores_other_users_runs(user_a, user_b, fak
     await _create_run("f116-mine", user_a.id)
     await _create_run("f116-theirs", user_b.id)
 
+    request = RequestFactory().get("/")
+    request.user = user_a
+
     with _AsUser(user_a):
-        mine = await web_views._previous_run_context("f116-mine")
-        theirs = await web_views._previous_run_context("f116-theirs")
+        mine = await web_views._previous_run_context(request, "f116-mine")
+        theirs = await web_views._previous_run_context(request, "f116-theirs")
 
     assert mine["run_id"] == "f116-mine"
     assert mine["output"] == "output of f116-mine"
@@ -173,8 +176,11 @@ async def test_previous_run_context_ignores_other_users_runs(user_a, user_b, fak
 async def test_previous_run_context_ignores_incomplete_runs(user_a, fake_agent_engine):
     await _create_run("f116-running", user_a.id, completed=False)
 
+    request = RequestFactory().get("/")
+    request.user = user_a
+
     with _AsUser(user_a):
-        assert await web_views._previous_run_context("f116-running") is None
+        assert await web_views._previous_run_context(request, "f116-running") is None
 
 
 @pytest.mark.django_db(transaction=True)

@@ -32,6 +32,12 @@ from zebra_tasks.agent.followup import load_previous_run_context
 
 from zebra_agent_web.api import agent_engine, engine, manual_review
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.ownership import (
+    Viewer,
+    active_run_users,
+    system_process_filter,
+    viewer_for,
+)
 from zebra_agent_web.api.thoughts import recent_thoughts, thoughts_for_process
 
 logger = logging.getLogger(__name__)
@@ -79,7 +85,9 @@ RUNNING_ACTIVITIES_LIMIT = 10
 NEEDS_YOU_LIMIT = 5
 
 
-async def _running_activities(store, limit: int = RUNNING_ACTIVITIES_LIMIT) -> list[dict]:
+async def _running_activities(
+    store, viewer: Viewer, limit: int = RUNNING_ACTIVITIES_LIMIT
+) -> list[dict]:
     """Summarise currently-running goals for the dashboard (#126).
 
     Every RUNNING process (including sub-processes) is grouped under its
@@ -92,7 +100,7 @@ async def _running_activities(store, limit: int = RUNNING_ACTIVITIES_LIMIT) -> l
     """
     from zebra.core.models import TaskState
 
-    running = await store.get_running_processes()
+    running = await viewer.own(await store.get_running_processes())
     by_id = {p.id: p for p in running}
 
     def _root_id(process) -> str:
@@ -225,14 +233,16 @@ async def dashboard(request):
     running_activities = []
     try:
         await engine.ensure_initialized()
-        running_activities = await _running_activities(engine.get_store())
+        store = engine.get_store()
+        running_activities = await _running_activities(store, await viewer_for(request.user, store))
     except Exception:
         logger.warning("Could not load running activities for dashboard", exc_info=True)
 
     # Needs you (#162): the head of the tasks inbox (#217)
     needs_you = []
     try:
-        needs_you = await inbox_items(engine.get_store())
+        store = engine.get_store()
+        needs_you = await inbox_items(store, await viewer_for(request.user, store))
     except Exception:
         logger.warning("Could not load the tasks inbox for dashboard", exc_info=True)
 
@@ -534,24 +544,34 @@ async def workflow_delete(request, workflow_name):
 # =============================================================================
 
 
-async def _completed_run(run_id: str | None) -> WorkflowRun | None:
+async def _own_run(request, run_id: str) -> WorkflowRun | None:
+    """The run with this ID if it is the current user's (#370), else None."""
+    await agent_engine.ensure_initialized()
+    await engine.ensure_initialized()
+    viewer = await viewer_for(request.user, engine.get_store())
+    return await viewer.run(agent_engine.get_metrics(), run_id)
+
+
+async def _completed_run(request, run_id: str | None) -> WorkflowRun | None:
     """Return the current user's completed run with this ID, or None (F116)."""
     run_id = (run_id or "").strip()
     if not run_id:
         return None
-    await agent_engine.ensure_initialized()
-    run = await agent_engine.get_metrics().get_run(run_id)
+    run = await _own_run(request, run_id)
     if run is None or run.completed_at is None:
         return None
     return run
 
 
-async def _previous_run_context(run_id: str | None) -> dict | None:
+async def _previous_run_context(request, run_id: str | None) -> dict | None:
     """Build the previous_run_context property for a follow-up goal (F116/F134).
 
-    Includes task-level progress and a compact continuation-chain summary.
+    Includes task-level progress and a compact continuation-chain summary. None unless
+    the run is a completed run of the current user's.
     """
     await agent_engine.ensure_initialized()
+    if await _completed_run(request, run_id) is None:
+        return None
     return await load_previous_run_context(agent_engine.get_metrics(), run_id)
 
 
@@ -650,7 +670,7 @@ async def run_goal_form(request):
     recent_runs = await metrics.get_completed_runs(limit=10)
 
     # "Extend" links can point at runs older than the recent list — look them up directly
-    extend_from_run = await _completed_run(request.GET.get("extend_from"))
+    extend_from_run = await _completed_run(request, request.GET.get("extend_from"))
     if extend_from_run and all(r.id != extend_from_run.id for r in recent_runs):
         recent_runs = [extend_from_run, *recent_runs]
 
@@ -717,7 +737,7 @@ async def run_goal_execute(request):
     user_id = request.user.id if request.user.is_authenticated else None
 
     previous_run_id = request.POST.get("previous_run_id")
-    previous_run_context = await _previous_run_context(previous_run_id)
+    previous_run_context = await _previous_run_context(request, previous_run_id)
     project_id, refused = await _goal_project(
         request, request.POST.get("project_id"), previous_run_id
     )
@@ -738,10 +758,7 @@ async def run_goal_execute(request):
             project_id=project_id,
         )
     )
-    _active_tasks[run_id] = task
-
-    # Add cleanup callback
-    task.add_done_callback(lambda t: _active_tasks.pop(run_id, None))
+    _track_run(run_id, user_id, task)
 
     # Return processing UI immediately
     context = {"run_id": run_id, "goal": goal}
@@ -763,8 +780,8 @@ async def run_continue(request, run_id):
     """
     # Resolve the run before validating input so another user's run is a 404
     # either way, rather than leaking its existence through a 400.
-    previous_run = await _completed_run(run_id)
-    previous_run_context = await _previous_run_context(run_id) if previous_run else None
+    previous_run = await _completed_run(request, run_id)
+    previous_run_context = await _previous_run_context(request, run_id) if previous_run else None
     if previous_run is None or previous_run_context is None:
         return HttpResponse("Run not found or still in progress", status=404)
 
@@ -824,8 +841,7 @@ async def run_continue(request, run_id):
             project_id=project_id,
         )
     )
-    _active_tasks[new_run_id] = task
-    task.add_done_callback(lambda t: _active_tasks.pop(new_run_id, None))
+    _track_run(new_run_id, user_id, task)
 
     context = {"run_id": new_run_id, "goal": goal}
     if request.headers.get("HX-Request"):
@@ -917,7 +933,7 @@ async def run_goal_queue(request):
         deadline = deadline.replace("T", "T") + ":00Z" if "Z" not in deadline else deadline
 
     previous_run_id = request.POST.get("previous_run_id")
-    previous_run_context = await _previous_run_context(previous_run_id)
+    previous_run_context = await _previous_run_context(request, previous_run_id)
     project_id, refused = await _goal_project(
         request, request.POST.get("project_id"), previous_run_id
     )
@@ -1026,9 +1042,16 @@ async def _execute_goal_background(
         await progress_callback("failed", {"error": str(e)})
 
 
-def is_task_active(run_id: str) -> bool:
-    """Check if a background task is still running for a given run ID."""
-    return run_id in _active_tasks
+def _track_run(run_id: str, user_id: int | None, task: asyncio.Task) -> None:
+    """Remember a goal's background task, and whose it is, until it ends."""
+    _active_tasks[run_id] = task
+    active_run_users[run_id] = user_id
+
+    def _forget(_task: asyncio.Task) -> None:
+        _active_tasks.pop(run_id, None)
+        active_run_users.pop(run_id, None)
+
+    task.add_done_callback(_forget)
 
 
 def _resolve_task_inputs(
@@ -1089,6 +1112,7 @@ async def _build_parent_flow_context(
     run_id: str,
     store,
     library,
+    viewer: Viewer,
 ) -> dict | None:
     """Build context for the parent Agent Main Loop orchestration flow.
 
@@ -1113,7 +1137,11 @@ async def _build_parent_flow_context(
             procs = await store.get_processes_by_state(state)
             for proc in procs:
                 props = proc.properties or {}
-                if props.get("run_id") == run_id and not proc.parent_process_id:
+                if (
+                    props.get("run_id") == run_id
+                    and not proc.parent_process_id
+                    and await viewer.owns(proc)
+                ):
                     parent_process = proc
                     break
         except Exception:
@@ -1313,6 +1341,7 @@ async def _run_detail_pending_fallback(request, run_id: str):
     from zebra_agent_web.api.engine import get_engine
 
     wf_engine = get_engine()
+    viewer = await viewer_for(request.user, wf_engine.store)
 
     # Search across all lifecycle states for a process with this run_id.
     # Don't use exclude_children=True because the DB may store empty string
@@ -1327,7 +1356,11 @@ async def _run_detail_pending_fallback(request, run_id: str):
     ):
         processes = await wf_engine.store.get_processes_by_state(state)
         for proc in processes:
-            if (proc.properties or {}).get("run_id") == run_id and not proc.parent_process_id:
+            if (
+                (proc.properties or {}).get("run_id") == run_id
+                and not proc.parent_process_id
+                and await viewer.owns(proc)
+            ):
                 process_match = proc
                 match_state = state
                 break
@@ -1381,7 +1414,7 @@ async def _run_detail_pending_fallback(request, run_id: str):
     library = agent_engine.get_library()
     parent_flow = None
     try:
-        parent_flow = await _build_parent_flow_context(run_id, wf_engine.store, library)
+        parent_flow = await _build_parent_flow_context(run_id, wf_engine.store, library, viewer)
     except Exception:
         logger.debug("Could not build parent flow for run %s", run_id, exc_info=True)
 
@@ -1407,14 +1440,14 @@ async def _run_detail_pending_fallback(request, run_id: str):
         "parent_flow": parent_flow,
         "planning_concerns": parent_flow.get("planning_concerns") if parent_flow else None,
         "ethics_outcome": parent_flow.get("ethics_outcome") if parent_flow else None,
-        "review_tasks": await _review_tasks_for_run(wf_engine.store, run_id),
+        "review_tasks": await _review_tasks_for_run(wf_engine.store, viewer, run_id),
     }
     return render(request, "pages/run_pending.html", context)
 
 
 async def run_context_partial(request, run_id):
     """Return a small preview snippet for a completed run (HTMX partial)."""
-    run = await _completed_run(run_id)
+    run = await _completed_run(request, run_id)
     if run is None:
         return HttpResponse("", status=404)
     return render(request, "partials/run_context_preview.html", {"run": run})
@@ -1428,10 +1461,13 @@ async def run_detail(request, run_id):
     of a bare 404.
     """
     await agent_engine.ensure_initialized()
+    await engine.ensure_initialized()
     metrics = agent_engine.get_metrics()
     library = agent_engine.get_library()
+    store = engine.get_store()
+    viewer = await viewer_for(request.user, store)
 
-    run = await metrics.get_run(run_id)
+    run = await viewer.run(metrics, run_id)
     if not run:
         # No metrics record yet — check if there's a process with this run_id
         # that is still queued (CREATED) or running (RUNNING).
@@ -1456,11 +1492,9 @@ async def run_detail(request, run_id):
             pass
 
     # Build parent orchestration flow context
-    await engine.ensure_initialized()
-    store = engine.get_store()
     parent_flow = None
     try:
-        parent_flow = await _build_parent_flow_context(run_id, store, library)
+        parent_flow = await _build_parent_flow_context(run_id, store, library, viewer)
     except Exception:
         logger.debug("Could not build parent flow for run %s", run_id, exc_info=True)
 
@@ -1474,7 +1508,11 @@ async def run_detail(request, run_id):
                 procs = await store.get_processes_by_state(state, exclude_children=False)
                 for proc in procs:
                     p = proc.properties or {}
-                    if p.get("run_id") == run_id and proc.parent_process_id:
+                    if (
+                        p.get("run_id") == run_id
+                        and proc.parent_process_id
+                        and await viewer.owns(proc)
+                    ):
                         child_process_props = p
                         break
                 if child_process_props:
@@ -1544,7 +1582,7 @@ async def run_detail(request, run_id):
         "parent_flow": parent_flow,
         "planning_concerns": parent_flow.get("planning_concerns") if parent_flow else None,
         "ethics_outcome": parent_flow.get("ethics_outcome") if parent_flow else None,
-        "review_tasks": await _review_tasks_for_run(store, run_id),
+        "review_tasks": await _review_tasks_for_run(store, viewer, run_id),
     }
 
     return render(request, "pages/run_detail.html", context)
@@ -1553,7 +1591,8 @@ async def run_detail(request, run_id):
 @require_http_methods(["POST"])
 async def run_rate(request, run_id):
     """Rate a run."""
-    await agent_engine.ensure_initialized()
+    if await _own_run(request, run_id) is None:
+        return HttpResponse("Run not found", status=404)
     agent_loop = agent_engine.get_agent_loop()
 
     rating = request.POST.get("rating")
@@ -1577,7 +1616,8 @@ async def run_rate(request, run_id):
 @require_http_methods(["POST"])
 async def run_feedback(request, run_id):
     """Save free-text feedback for a run into workflow memory."""
-    await agent_engine.ensure_initialized()
+    if await _own_run(request, run_id) is None:
+        return HttpResponse("Run not found", status=404)
     agent_loop = agent_engine.get_agent_loop()
 
     feedback = request.POST.get("feedback", "").strip()
@@ -1607,10 +1647,10 @@ async def run_feedback(request, run_id):
 # =============================================================================
 
 
-async def _review_tasks_for_run(store, run_id: str) -> list[dict]:
+async def _review_tasks_for_run(store, viewer: Viewer, run_id: str) -> list[dict]:
     """Tasks of *run_id* awaiting manual review; empty on any store error."""
     try:
-        return await manual_review.find_review_tasks(store, run_id=run_id)
+        return await manual_review.own_review_tasks(store, viewer, run_id=run_id)
     except Exception:
         logger.debug("Could not load review tasks for run %s", run_id, exc_info=True)
         return []
@@ -1622,11 +1662,13 @@ def _review_response(request, message: str, css: str, status: int = 200) -> Http
     return redirect("activity")
 
 
-async def _review_action(request, task_id: str, action) -> HttpResponse | None:
-    """Run *action*; map engine errors to an HTTP error response (None on success)."""
+async def _review_action(request, store, task_id: str, action) -> HttpResponse | None:
+    """Run *action* on the user's own task; map errors to a response (None on success)."""
     from zebra.core.exceptions import InvalidStateTransitionError, TaskNotFoundError
 
+    viewer = await viewer_for(request.user, store)
     try:
+        await manual_review.check_own_task(viewer, task_id)
         await action()
     except TaskNotFoundError:
         return _review_response(request, "Task not found", "text-fail", status=404)
@@ -1644,7 +1686,10 @@ async def review_task_retry(request, task_id):
     await agent_engine.ensure_initialized()
     wf_engine = engine.get_engine()
     error = await _review_action(
-        request, task_id, lambda: manual_review.retry_review_task(wf_engine, task_id)
+        request,
+        wf_engine.store,
+        task_id,
+        lambda: manual_review.retry_review_task(wf_engine, task_id),
     )
     return error or _review_response(request, "Retrying — task re-queued", "text-ok")
 
@@ -1656,7 +1701,10 @@ async def review_task_fail(request, task_id):
     wf_engine = engine.get_engine()
     reason = request.POST.get("reason", "").strip() or None
     error = await _review_action(
-        request, task_id, lambda: manual_review.fail_review_task(wf_engine, task_id, reason)
+        request,
+        wf_engine.store,
+        task_id,
+        lambda: manual_review.fail_review_task(wf_engine, task_id, reason),
     )
     return error or _review_response(request, "Run failed", "text-fail")
 
@@ -1687,12 +1735,13 @@ async def activity(request):
     metrics = agent_engine.get_metrics()
     store = engine.get_store()
     wf_engine = engine.get_engine()
+    viewer = await viewer_for(request.user, store)
 
     # Fetch in-progress runs (from agent metrics)
     in_progress = await metrics.get_in_progress_runs()
 
     # Fetch all running processes (from engine state)
-    running_processes = await store.get_running_processes()
+    running_processes = await viewer.own(await store.get_running_processes())
     # Build run_id -> processes mapping from process properties
     # A run may have multiple processes (main + sub-processes)
     run_id_to_processes: dict[str, list] = {}
@@ -1814,7 +1863,7 @@ async def activity(request):
         if not definition:
             continue
         task_def = definition.tasks.get(ready_task.task_definition_id)
-        if not task_def:
+        if not task_def or not await viewer.owns(process):
             continue
         is_human = is_human_task(task_def)
         if human_only and not is_human:
@@ -1904,7 +1953,9 @@ async def activity(request):
 
         for state in (_PS.COMPLETE, _PS.FAILED):
             try:
-                procs = await store.get_processes_by_state(state, exclude_children=True)
+                procs = await viewer.own(
+                    await store.get_processes_by_state(state, exclude_children=True)
+                )
                 for proc in procs:
                     props = proc.properties or {}
                     rid = props.get("run_id")
@@ -1944,8 +1995,8 @@ async def activity(request):
     from zebra.core.models import ProcessState
 
     try:
-        created_processes = await store.get_processes_by_state(
-            ProcessState.CREATED, exclude_children=True
+        created_processes = await viewer.own(
+            await store.get_processes_by_state(ProcessState.CREATED, exclude_children=True)
         )
         for process in created_processes:
             props = process.properties or {}
@@ -2071,7 +2122,7 @@ async def activity(request):
     # Tasks recovery flagged for manual review get Retry / Fail controls (#130).
     review_by_run: dict[str | None, list[dict]] = {}
     try:
-        for review_task in await manual_review.find_review_tasks(store):
+        for review_task in await manual_review.own_review_tasks(store, viewer):
             review_by_run.setdefault(review_task["run_id"], []).append(review_task)
     except Exception:
         logger.debug("Could not load tasks awaiting manual review", exc_info=True)
@@ -2146,6 +2197,9 @@ async def cancel_process(request, process_id):
     """Cancel a stale process via HTMX and redirect back to activity."""
     await engine.ensure_initialized()
     wf_engine = engine.get_engine()
+    viewer = await viewer_for(request.user, wf_engine.store)
+    if await viewer.process(process_id) is None:
+        return HttpResponse("Process not found", status=404)
 
     try:
         await wf_engine.fail_process(process_id, "Cancelled by user")
@@ -2164,11 +2218,14 @@ async def cancel_process(request, process_id):
 @csrf_exempt
 @require_POST
 async def bulk_cancel_processes(request):
-    """Bulk cancel multiple processes via HTMX."""
+    """Bulk cancel the user's processes via HTMX; unknown and foreign ids are skipped."""
     process_ids = request.POST.getlist("process_ids")
     await engine.ensure_initialized()
     wf_engine = engine.get_engine()
+    viewer = await viewer_for(request.user, wf_engine.store)
     for pid in process_ids:
+        if await viewer.process(pid) is None:
+            continue
         try:
             await wf_engine.fail_process(pid, "Bulk cancelled by user")
         except Exception:
@@ -2201,7 +2258,8 @@ async def pending_tasks(request):
     items, error = [], False
     try:
         await engine.ensure_initialized()
-        items = await inbox_items(engine.get_store())
+        store = engine.get_store()
+        items = await inbox_items(store, await viewer_for(request.user, store))
     except Exception:
         logger.warning("Could not load the tasks inbox", exc_info=True)
         error = True
@@ -2217,7 +2275,8 @@ async def nav_needs_you(request):
     count = 0
     try:
         await engine.ensure_initialized()
-        count = len(await inbox_items(engine.get_store()))
+        store = engine.get_store()
+        count = len(await inbox_items(store, await viewer_for(request.user, store)))
     except Exception:
         logger.warning("Could not count tasks waiting on a human", exc_info=True)
     return render(request, "partials/nav_needs_you.html", {"count": count})
@@ -2280,10 +2339,11 @@ async def human_task_form(request, task_id):
     await engine.ensure_initialized()
     store = engine.get_store()
 
-    task = await store.load_task(task_id)
-    if not task:
+    found = await (await viewer_for(request.user, store)).task(task_id)
+    if found is None:
         # Task doesn't exist - it was either completed (and deleted by the engine)
-        # or never existed. Show a friendly "already completed" page.
+        # or never existed - or it is another user's (#370), which must look the same.
+        # Show a friendly "already completed" page.
         context = {
             "error_title": "Task Already Completed",
             "error_message": (
@@ -2298,16 +2358,10 @@ async def human_task_form(request, task_id):
             )
         return render(request, "pages/task_not_found.html", context, status=404)
 
-    # Load process and definition
-    process = await store.load_process(task.process_id)
-    if not process:
-        return HttpResponse("Process not found", status=404)
-
-    definition = await store.load_definition(process.definition_id)
+    task, process = found.task, found.process
+    definition, task_def = found.definition, found.task_def
     if not definition:
         return HttpResponse("Definition not found", status=404)
-
-    task_def = definition.tasks.get(task.task_definition_id)
     if not task_def:
         return HttpResponse("Task definition not found", status=404)
 
@@ -2384,13 +2438,11 @@ async def human_task_submit(request, task_id):
     store = engine.get_store()
     wf_engine = engine.get_engine()
 
-    task = await store.load_task(task_id)
-    if not task:
+    found = await (await viewer_for(request.user, store)).task(task_id)
+    if found is None or found.task_def is None:
         return HttpResponse("Task not found", status=404)
-
-    process = await store.load_process(task.process_id)
-    definition = await store.load_definition(process.definition_id)
-    task_def = definition.tasks.get(task.task_definition_id)
+    task, process = found.task, found.process
+    definition, task_def = found.definition, found.task_def
 
     # #230: Commons approvals (imports, supervised runs) are the owner's alone
     from zebra_agent_web.api.commons_import import owner_only_refusal
@@ -2781,9 +2833,13 @@ async def dream_cycles(request):
     """Summarise the most recent Dream Cycle runs."""
     from zebra_agent_web.api import dream_history
 
-    cycles = await sync_to_async(dream_history.recent_dream_cycles)(_DREAM_CYCLE_LIMIT)
+    await engine.ensure_initialized()
+    mine = system_process_filter(await viewer_for(request.user, engine.get_store()))
+    cycles = await sync_to_async(dream_history.recent_dream_cycles)(_DREAM_CYCLE_LIMIT, mine)
     schedule = await sync_to_async(dream_history.next_scheduled_run)()
-    requests = await sync_to_async(dream_history.recent_improvement_requests)(_DREAM_CYCLE_LIMIT)
+    requests = await sync_to_async(dream_history.recent_improvement_requests)(
+        _DREAM_CYCLE_LIMIT, mine
+    )
     completed = [c for c in cycles if c["state"] == "complete"]
     return render(
         request,
@@ -2898,7 +2954,10 @@ async def process_trace(request, process_id):
 
     await engine.ensure_initialized()
     store = engine.get_store()
-    root = await run_trace.find_root(store, process_id)
+    viewer = await viewer_for(request.user, store)
+    root = (
+        await run_trace.find_root(store, process_id) if await viewer.process(process_id) else None
+    )
     if root is None:
         return HttpResponse("Process not found", status=404)
     trace = await run_trace.build_trace(store, root)
@@ -2934,6 +2993,9 @@ async def process_replay(request, process_id):
     await agent_engine.ensure_initialized()
     loop = agent_engine.get_agent_loop()
     wf_engine = loop.engine
+    viewer = await viewer_for(request.user, wf_engine.store)
+    if await viewer.process(process_id) is None:
+        return HttpResponse("Process not found", status=404)
     try:
         replayed = await wf_engine.create_replay(
             process_id,
@@ -2953,10 +3015,8 @@ async def process_replay(request, process_id):
 
 async def run_trace_redirect(request, run_id):
     """Open the trace for a run, found by its ``run_id``."""
-    from zebra_agent_web.api import run_trace
-
     await engine.ensure_initialized()
-    root = await run_trace.find_run_root(engine.get_store(), run_id)
+    root = await (await viewer_for(request.user, engine.get_store())).run_root(run_id)
     if root is None:
         return HttpResponse("Run not found", status=404)
     return redirect("process_trace", process_id=root.id)
@@ -2967,7 +3027,10 @@ async def process_trace_properties(request, process_id, event_id):
     from zebra_agent_web.api import run_trace
 
     await engine.ensure_initialized()
-    props = await run_trace.properties_at(engine.get_store(), process_id, event_id)
+    store = engine.get_store()
+    if await (await viewer_for(request.user, store)).process(process_id) is None:
+        return HttpResponse("Process not found", status=404)
+    props = await run_trace.properties_at(store, process_id, event_id)
     if props is None:
         return HttpResponse("Step not found", status=404)
     workflow, internal = run_trace.split_properties(props)
@@ -3015,7 +3078,9 @@ async def bug_report_submit(request):
         "client": client,
         "server": bug_reports.server_context(request, route),
         "linked": await bug_reports.linked_state(
-            route, engine.get_store(), agent_engine.get_metrics()
+            route,
+            await viewer_for(user, engine.get_store()),
+            agent_engine.get_metrics(),
         ),
     }
     properties = bug_reports.build_properties(report, technical, user.id)
@@ -3045,7 +3110,11 @@ async def bug_reports_page(request):
     """List recent bug reports and their review outcome."""
     from zebra_agent_web.api import bug_reports
 
-    reports = await sync_to_async(bug_reports.recent_bug_reports)(_BUG_REPORT_LIMIT)
+    await engine.ensure_initialized()
+    viewer = await viewer_for(request.user, engine.get_store())
+    reports = await sync_to_async(bug_reports.recent_bug_reports)(
+        _BUG_REPORT_LIMIT, system_process_filter(viewer)
+    )
     return render(
         request,
         "pages/bug_reports.html",
@@ -3053,6 +3122,8 @@ async def bug_reports_page(request):
             "reports": reports,
             "open_count": sum(1 for r in reports if r["state"] == "running"),
             "limit": _BUG_REPORT_LIMIT,
+            # The review task is the Zebra's owner's (#370)
+            "can_review": viewer.is_owner,
             **_identity_context(),
         },
     )

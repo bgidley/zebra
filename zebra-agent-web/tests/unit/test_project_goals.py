@@ -170,6 +170,8 @@ async def zebra(tmp_path, llm):
         patch(api + "agent_engine.get_projects", return_value=projects),
         patch(api + "agent_engine.get_agent_loop", return_value=loop),
         patch(api + "engine.get_engine", return_value=engine),
+        # Alice is not the Zebra's owner; who that is comes from the database
+        patch(api + "ownership.is_owner", AsyncMock(return_value=False)),
         patch(api + "identity.goal_identity", AsyncMock(return_value=identity)),
         patch(api + "identity.goal_identity_sync", return_value=identity),
         patch.object(web_views, "render", return_value=HttpResponse("started")),

@@ -18,8 +18,10 @@ from zebra.core.models import (
 from zebra.storage.memory import InMemoryStore
 from zebra_agent_web.api import engine
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.ownership import Viewer
 
 NOW = datetime.now(UTC)
+ME = 1
 
 
 def _definition() -> ProcessDefinition:
@@ -57,6 +59,8 @@ async def _process(
 ) -> None:
     if props is None:
         props = {"goal": f"goal {pid}", "run_id": f"r-{pid}"}
+    if parent is None:
+        props = {"__user_id__": ME, **props}
     await store.save_process(
         ProcessInstance(
             id=pid,
@@ -129,7 +133,7 @@ async def _mixed(store) -> None:
 async def test_lists_only_waiting_items_oldest_first(store):
     await _mixed(store)
 
-    items = await inbox_items(store)
+    items = await inbox_items(store, Viewer(store, ME, is_owner=False))
 
     assert [i["id"] for i in items] == ["ht-old", "rv-1", "ht-new"]
     assert [i["kind"] for i in items] == ["human", "review", "human"]
@@ -139,7 +143,7 @@ async def test_human_item_fields(store):
     await _process(store, "a")
     await _task(store, "ht-1", "a", "ask")
 
-    [item] = await inbox_items(store)
+    [item] = await inbox_items(store, Viewer(store, ME, is_owner=False))
 
     assert item["task_name"] == "Approve Digest"
     assert item["title"] == "Approve the digest"
@@ -153,7 +157,7 @@ async def test_review_item_fields(store):
     await _process(store, "c")
     await _task(store, "rv-1", "c", "send", TaskState.RUNNING, flagged=True)
 
-    [item] = await inbox_items(store)
+    [item] = await inbox_items(store, Viewer(store, ME, is_owner=False))
 
     assert item["kind"] == "review"
     assert item["task_name"] == "Send Email"
@@ -168,7 +172,7 @@ async def test_subprocess_task_takes_goal_and_run_from_root(store):
     await _process(store, "child", parent="root", props={})
     await _task(store, "ht-1", "child", "ask")
 
-    [item] = await inbox_items(store)
+    [item] = await inbox_items(store, Viewer(store, ME, is_owner=False))
 
     assert item["process_id"] == "child"
     assert item["root_process_id"] == "root"
@@ -180,7 +184,7 @@ async def test_waiting_process_without_run_record_is_listed(store):
     await _process(store, "a", props={"goal": "Bug report"})
     await _task(store, "ht-1", "a", "ask")
 
-    [item] = await inbox_items(store)
+    [item] = await inbox_items(store, Viewer(store, ME, is_owner=False))
 
     assert item["run_id"] is None
     assert item["goal"] == "Bug report"
@@ -190,7 +194,7 @@ async def test_tasks_on_finished_processes_are_skipped(store):
     await _process(store, "done", state=ProcessState.COMPLETE)
     await _task(store, "stale", "done", "ask")
 
-    assert await inbox_items(store) == []
+    assert await inbox_items(store, Viewer(store, ME, is_owner=False)) == []
 
 
 async def test_ready_auto_task_is_skipped(store):
@@ -198,19 +202,27 @@ async def test_ready_auto_task_is_skipped(store):
     await _process(store, "a")
     await _task(store, "auto-ready", "a", "work", TaskState.READY)
 
-    assert await inbox_items(store) == []
+    assert await inbox_items(store, Viewer(store, ME, is_owner=False)) == []
 
 
 async def test_task_with_unknown_definition_is_skipped(store):
     await _process(store, "a")
     await _task(store, "ghost", "a", "no_such_task")
 
-    assert await inbox_items(store) == []
+    assert await inbox_items(store, Viewer(store, ME, is_owner=False)) == []
 
 
 # ---------------------------------------------------------------------------
 # Views
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def test_user(db):
+    """The user the processes above belong to."""
+    from django.contrib.auth import get_user_model
+
+    return get_user_model().objects.create_user(id=ME, username="testuser")
 
 
 @pytest.fixture

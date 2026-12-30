@@ -23,6 +23,7 @@ from zebra.core.models import TaskResult
 from zebra.forms import is_human_task, resolve_task_schema
 
 from zebra_agent_web.api import agent_engine, engine, manual_review
+from zebra_agent_web.api.ownership import active_run_users, viewer_for
 from zebra_agent_web.api.serializers import (
     CompleteTaskRequestSerializer,
     ContinueRunRequestSerializer,
@@ -362,6 +363,7 @@ def _run_goal_in_background(
     """
 
     _active_api_runs.add(run_id)
+    active_run_users[run_id] = user_id
 
     async def _run():
         await agent_engine.ensure_initialized()
@@ -377,6 +379,7 @@ def _run_goal_in_background(
             logger.exception("Background goal execution failed for run %s", run_id)
         finally:
             _active_api_runs.discard(run_id)
+            active_run_users.pop(run_id, None)
 
     t = threading.Thread(target=_thread, daemon=True, name=f"goal-{run_id[:8]}")
     t.start()
@@ -515,12 +518,9 @@ async def runs_list(request):
 
 
 @api_view(["GET"])
-async def run_detail(request, run_id):
+def run_detail(request, run_id):
     """Get details of a specific run."""
-    await agent_engine.ensure_initialized()
-    metrics = agent_engine.get_metrics()
-
-    run = await metrics.get_run(run_id)
+    run = _own_run(request, run_id)
     if not run:
         return Response({"error": f"Run '{run_id}' not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -552,11 +552,10 @@ def run_rate(request, run_id):
 
     async def _rate():
         await agent_engine.ensure_initialized()
+        await engine.ensure_initialized()
         agent_loop = agent_engine.get_agent_loop()
-        metrics = agent_engine.get_metrics()
-
-        run = await metrics.get_run(run_id)
-        if run is None:
+        viewer = await viewer_for(request.user, engine.get_store())
+        if await viewer.run(agent_engine.get_metrics(), run_id) is None:
             return None
         await agent_loop.record_rating(run_id, rating)
         return True
@@ -607,8 +606,9 @@ def run_continue(request, run_id):
         from zebra_agent_web.api.goals import queue_goal
 
         await agent_engine.ensure_initialized()
+        await engine.ensure_initialized()
         metrics = agent_engine.get_metrics()
-        run = await metrics.get_run(run_id)
+        run = await (await viewer_for(request.user, engine.get_store())).run(metrics, run_id)
         context = await load_previous_run_context(metrics, run_id)
         if run is None or context is None:
             return None
@@ -650,18 +650,19 @@ def run_continue(request, run_id):
     )
 
 
-def _run_status_impl(run_id):
-    """Sync implementation for run_status using async_to_sync."""
+def _own_run(request, run_id):
+    """The run if it is the request user's (#370), else None (sync)."""
 
     async def _get_data():
         await agent_engine.ensure_initialized()
-        metrics = agent_engine.get_metrics()
-        return await metrics.get_run(run_id)
+        await engine.ensure_initialized()
+        viewer = await viewer_for(request.user, engine.get_store())
+        return await viewer.run(agent_engine.get_metrics(), run_id)
 
     return async_to_sync(_get_data)()
 
 
-def _ended_without_record(run_id: str) -> dict | None:
+def _ended_without_record(request, run_id: str) -> dict | None:
     """Outcome of a run that finished without a metrics record, from its process.
 
     A goal stopped by an ethics gate, or failed before ``assess_and_record``,
@@ -669,11 +670,9 @@ def _ended_without_record(run_id: str) -> dict | None:
     """
     from zebra.core.models import ProcessState
 
-    from zebra_agent_web.api import run_trace
-
     async def _find():
         await engine.ensure_initialized()
-        return await run_trace.find_run_root(engine.get_store(), run_id)
+        return await (await viewer_for(request.user, engine.get_store())).run_root(run_id)
 
     process = async_to_sync(_find)()
     if process is None or process.state not in (ProcessState.COMPLETE, ProcessState.FAILED):
@@ -703,14 +702,14 @@ def run_status(request, run_id):
     - status: "processing" | "completed" | "failed" | "not_found"
     - Additional fields depending on status
     """
-    # Import here to avoid circular import
-    from zebra_agent_web.api.web_views import is_task_active
-
-    run = _run_status_impl(run_id)
+    run = _own_run(request, run_id)
 
     if run is None:
         # Check if it's still being processed (web UI task or API background thread)
-        if is_task_active(run_id) or is_api_run_active(run_id):
+        async def _is_active():
+            return (await viewer_for(request.user, engine.get_store())).owns_active_run(run_id)
+
+        if async_to_sync(_is_active)():
             return Response(
                 {
                     "status": "processing",
@@ -718,7 +717,7 @@ def run_status(request, run_id):
                     "message": "Goal execution in progress",
                 }
             )
-        ended = _ended_without_record(run_id)
+        ended = _ended_without_record(request, run_id)
         if ended is not None:
             return Response(ended)
         return Response(
@@ -754,7 +753,7 @@ def run_status(request, run_id):
     )
 
 
-def _run_diagram_impl(run_id):
+def _run_diagram_impl(request, run_id):
     """Implementation for run_diagram that handles async operations.
 
     Falls back to running engine processes when no metrics record exists yet
@@ -771,8 +770,9 @@ def _run_diagram_impl(run_id):
         metrics = agent_engine.get_metrics()
         library = agent_engine.get_library()
         store = engine.get_store()
+        viewer = await viewer_for(request.user, store)
 
-        run = await metrics.get_run(run_id)
+        run = await viewer.run(metrics, run_id)
         task_executions = []
         workflow_name = None
         completed = False
@@ -784,7 +784,7 @@ def _run_diagram_impl(run_id):
         else:
             # No metrics record yet - look up workflow_name from running processes.
             # This happens during execution before RecordMetricsAction fires.
-            running_processes = await store.get_running_processes()
+            running_processes = await viewer.own(await store.get_running_processes())
             for process in running_processes:
                 props = process.properties or {}
                 if props.get("run_id") == run_id:
@@ -827,7 +827,7 @@ def run_diagram(request, run_id):
     Returns the workflow visualization with current task execution states.
     This endpoint is used for live updates during goal processing.
     """
-    result, error = _run_diagram_impl(run_id)
+    result, error = _run_diagram_impl(request, run_id)
 
     if error == "not_found":
         return Response(
@@ -879,30 +879,34 @@ def budget_status(request):
 
 
 @api_view(["GET"])
-async def processes_list(request):
-    """List process instances (for monitoring agent workflow execution)."""
-    await engine.ensure_initialized()
-    store = engine.get_store()
-
+def processes_list(request):
+    """List the user's process instances (for monitoring agent workflow execution)."""
     include_completed = request.query_params.get("include_completed", "false").lower() == "true"
     state = request.query_params.get("state")
 
-    processes = await store.list_processes(include_completed=include_completed)
+    async def _list():
+        await engine.ensure_initialized()
+        store = engine.get_store()
+        viewer = await viewer_for(request.user, store)
+        result = []
+        for p in await viewer.own(await store.list_processes(include_completed=include_completed)):
+            if state and p.state.value != state:
+                continue
+            data = pydantic_to_dict(p)
+            definition = await viewer.load_definition(p.definition_id)
+            data["definition_name"] = definition.name if definition else None
+            result.append(data)
+        return result
 
-    # Filter by state if specified
-    if state:
-        processes = [p for p in processes if p.state.value == state]
-
-    # Add definition name to each process
-    result = []
-    for p in processes:
-        data = pydantic_to_dict(p)
-        definition = await store.load_definition(p.definition_id)
-        data["definition_name"] = definition.name if definition else None
-        result.append(data)
-
-    serializer = ProcessInstanceListSerializer(result, many=True)
+    serializer = ProcessInstanceListSerializer(async_to_sync(_list)(), many=True)
     return Response(serializer.data)
+
+
+def _process_not_found(process_id: str) -> Response:
+    """The one answer for an unknown process and for another user's (#370)."""
+    return Response(
+        {"error": f"Process '{process_id}' not found"}, status=status.HTTP_404_NOT_FOUND
+    )
 
 
 @api_view(["GET"])
@@ -913,11 +917,9 @@ def process_detail(request, process_id):
         await engine.ensure_initialized()
         store = engine.get_store()
 
-        process = await store.load_process(process_id)
+        process = await (await viewer_for(request.user, store)).process(process_id)
         if not process:
-            return Response(
-                {"error": f"Process '{process_id}' not found"}, status=status.HTTP_404_NOT_FOUND
-            )
+            return _process_not_found(process_id)
 
         data = pydantic_to_dict(process)
 
@@ -941,18 +943,19 @@ def process_detail(request, process_id):
 
 
 @api_view(["GET"])
-async def process_tasks(request, process_id):
+def process_tasks(request, process_id):
     """Get tasks for a specific process."""
-    await engine.ensure_initialized()
-    store = engine.get_store()
 
-    process = await store.load_process(process_id)
-    if not process:
-        return Response(
-            {"error": f"Process '{process_id}' not found"}, status=status.HTTP_404_NOT_FOUND
-        )
+    async def _get():
+        await engine.ensure_initialized()
+        store = engine.get_store()
+        if await (await viewer_for(request.user, store)).process(process_id) is None:
+            return None
+        return await store.load_tasks_for_process(process_id)
 
-    tasks = await store.load_tasks_for_process(process_id)
+    tasks = async_to_sync(_get)()
+    if tasks is None:
+        return _process_not_found(process_id)
     serializer = TaskInstanceSerializer([pydantic_to_dict(t) for t in tasks], many=True)
     return Response(serializer.data)
 
@@ -970,11 +973,9 @@ def process_pending_tasks(request, process_id):
         store = engine.get_store()
         wf_engine = engine.get_engine()
 
-        process = await store.load_process(process_id)
+        process = await (await viewer_for(request.user, store)).process(process_id)
         if not process:
-            return Response(
-                {"error": f"Process '{process_id}' not found"}, status=status.HTTP_404_NOT_FOUND
-            )
+            return _process_not_found(process_id)
 
         definition = await store.load_definition(process.definition_id)
         if not definition:
@@ -1010,16 +1011,18 @@ def process_pending_tasks(request, process_id):
 
 
 @api_view(["GET"])
-async def task_detail(request, task_id):
+def task_detail(request, task_id):
     """Get details of a specific task."""
-    await engine.ensure_initialized()
-    store = engine.get_store()
 
-    task = await store.load_task(task_id)
-    if not task:
+    async def _get():
+        await engine.ensure_initialized()
+        return await (await viewer_for(request.user, engine.get_store())).task(task_id)
+
+    found = async_to_sync(_get)()
+    if found is None:
         return Response({"error": f"Task '{task_id}' not found"}, status=status.HTTP_404_NOT_FOUND)
 
-    serializer = TaskInstanceSerializer(pydantic_to_dict(task))
+    serializer = TaskInstanceSerializer(pydantic_to_dict(found.task))
     return Response(serializer.data)
 
 
@@ -1044,29 +1047,21 @@ def task_complete(request, task_id):
         await agent_engine.ensure_initialized()
         store = engine.get_store()
 
-        task = await store.load_task(task_id)
-        if not task:
+        found = await (await viewer_for(user, store)).task(task_id)
+        if found is None:
             return None, None, f"Task '{task_id}' not found"
 
-        # Load process and definition for schema validation
-        process = await store.load_process(task.process_id)
-        if not process:
-            return task, None, None  # No schema validation possible
-
-        definition = await store.load_definition(process.definition_id)
         schema = None
-        if definition:
-            task_def = definition.tasks.get(task.task_definition_id)
-            if task_def:
-                # #230: Commons approvals are the owner's alone
-                refusal = await owner_only_refusal(user, task_def)
-                if refusal:
-                    refused.append(refusal)
-                schema = resolve_task_schema(
-                    task_def.properties.get("schema"), process.properties or {}
-                )
+        if found.task_def:
+            # #230: Commons approvals are the owner's alone
+            refusal = await owner_only_refusal(user, found.task_def)
+            if refusal:
+                refused.append(refusal)
+            schema = resolve_task_schema(
+                found.task_def.properties.get("schema"), found.process.properties or {}
+            )
 
-        return task, schema, None
+        return found.task, schema, None
 
     task, schema, error = async_to_sync(_load)()
     if error:
@@ -1149,8 +1144,11 @@ def review_tasks_list(request):
 
     async def _list():
         await engine.ensure_initialized()
-        return await manual_review.find_review_tasks(
-            engine.get_store(), run_id=request.query_params.get("run_id")
+        store = engine.get_store()
+        return await manual_review.own_review_tasks(
+            store,
+            await viewer_for(request.user, store),
+            run_id=request.query_params.get("run_id"),
         )
 
     tasks = async_to_sync(_list)()
@@ -1174,7 +1172,9 @@ def task_retry(request, task_id):
 
     async def _retry():
         await agent_engine.ensure_initialized()
-        return await manual_review.retry_review_task(engine.get_engine(), task_id)
+        wf_engine = engine.get_engine()
+        await manual_review.check_own_task(await viewer_for(request.user, wf_engine.store), task_id)
+        return await manual_review.retry_review_task(wf_engine, task_id)
 
     try:
         task = async_to_sync(_retry)()
@@ -1203,7 +1203,9 @@ def task_fail(request, task_id):
 
     async def _fail():
         await agent_engine.ensure_initialized()
-        return await manual_review.fail_review_task(engine.get_engine(), task_id, reason)
+        wf_engine = engine.get_engine()
+        await manual_review.check_own_task(await viewer_for(request.user, wf_engine.store), task_id)
+        return await manual_review.fail_review_task(wf_engine, task_id, reason)
 
     try:
         failed_ids = async_to_sync(_fail)()
@@ -1232,6 +1234,8 @@ def process_cancel(request, process_id):
         404: Process not found
         409: Process is already in a terminal state
     """
+    from zebra.core.exceptions import InvalidStateTransitionError, ProcessNotFoundError
+
     reason = "Cancelled by user"
     if request.data and isinstance(request.data, dict):
         reason = request.data.get("reason", reason)
@@ -1239,6 +1243,8 @@ def process_cancel(request, process_id):
     async def _cancel():
         await engine.ensure_initialized()
         wf_engine = engine.get_engine()
+        if await (await viewer_for(request.user, wf_engine.store)).process(process_id) is None:
+            raise ProcessNotFoundError(process_id)
         return await wf_engine.fail_process(process_id, reason)
 
     try:
@@ -1251,13 +1257,8 @@ def process_cancel(request, process_id):
             }
         )
     except Exception as e:
-        from zebra.core.exceptions import InvalidStateTransitionError, ProcessNotFoundError
-
         if isinstance(e, ProcessNotFoundError):
-            return Response(
-                {"error": f"Process '{process_id}' not found"},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+            return _process_not_found(process_id)
         if isinstance(e, InvalidStateTransitionError):
             return Response(
                 {"error": str(e)},
@@ -1315,17 +1316,13 @@ def process_delete(request, process_id):
     async def _delete():
         await engine.ensure_initialized()
         store = engine.get_store()
-        process = await store.load_process(process_id)
-        if not process:
+        if await (await viewer_for(request.user, store)).process(process_id) is None:
             return False
         return await store.delete_process(process_id)
 
     deleted = async_to_sync(_delete)()
     if not deleted:
-        return Response(
-            {"error": f"Process '{process_id}' not found"},
-            status=status.HTTP_404_NOT_FOUND,
-        )
+        return _process_not_found(process_id)
     return Response({"deleted": True, "process_id": process_id})
 
 

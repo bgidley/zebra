@@ -15,6 +15,7 @@ from zebra.core.models import (
 )
 from zebra.storage.memory import InMemoryStore
 from zebra_agent_web.api import agent_engine, engine
+from zebra_agent_web.api.ownership import Viewer
 from zebra_agent_web.api.web_views import _running_activities
 
 
@@ -50,7 +51,7 @@ async def _process(store, pid, def_id, state=ProcessState.RUNNING, parent=None, 
         definition_id=def_id,
         state=state,
         parent_process_id=parent,
-        properties=props,
+        properties=props if parent else {"__user_id__": 1, **props},
         created_at=datetime.now(UTC) - timedelta(minutes=5),
     )
     await store.save_process(process)
@@ -74,7 +75,7 @@ async def store():
 async def test_no_running_processes_returns_empty(store):
     await _process(store, "done", "agent_main", state=ProcessState.COMPLETE, goal="old")
 
-    assert await _running_activities(store) == []
+    assert await _running_activities(store, Viewer(store, 1, is_owner=False)) == []
 
 
 async def test_running_goal_reports_goal_tasks_and_cost(store):
@@ -90,7 +91,7 @@ async def test_running_goal_reports_goal_tasks_and_cost(store):
     await _task(store, "t1", "root", "execute", TaskState.RUNNING)
     await _task(store, "t0", "root", "execute", TaskState.COMPLETE)
 
-    [activity] = await _running_activities(store)
+    [activity] = await _running_activities(store, Viewer(store, 1, is_owner=False))
 
     assert activity["goal"] == "Write a haiku"
     assert activity["run_id"] == "run-1"
@@ -106,7 +107,7 @@ async def test_child_human_task_flags_root_goal(store):
     await _task(store, "t1", "root", "execute", TaskState.RUNNING)
     await _task(store, "t2", "child", "review", TaskState.READY)
 
-    activities = await _running_activities(store)
+    activities = await _running_activities(store, Viewer(store, 1, is_owner=False))
 
     assert len(activities) == 1  # child is folded under its root, not listed separately
     [activity] = activities
@@ -119,14 +120,14 @@ async def test_running_child_of_finished_parent_is_not_listed(store):
     await _process(store, "root", "agent_main", state=ProcessState.COMPLETE, goal="x")
     await _process(store, "child", "child_wf", parent="root")
 
-    assert await _running_activities(store) == []
+    assert await _running_activities(store, Viewer(store, 1, is_owner=False)) == []
 
 
 async def test_limit_caps_results(store):
     for i in range(3):
         await _process(store, f"p{i}", "agent_main", goal=f"goal {i}")
 
-    assert len(await _running_activities(store, limit=2)) == 2
+    assert len(await _running_activities(store, Viewer(store, 1, is_owner=False), limit=2)) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +140,14 @@ def completed_setup(db):
     from zebra_agent_web.api.identity import set_identity_sync
 
     set_identity_sync("Test User")
+
+
+@pytest.fixture
+def test_user(db):
+    """The user the processes above belong to."""
+    from django.contrib.auth import get_user_model
+
+    return get_user_model().objects.create_user(id=1, username="testuser")
 
 
 @pytest.fixture

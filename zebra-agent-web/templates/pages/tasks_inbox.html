@@ -11,7 +11,7 @@ the nav badge and the dashboard Needs-you strip (api/inbox.py).
 
 Context:
   items - inbox_items() dicts: id, kind ("human" | "review"), task_name, title,
-          goal, run_id, root_process_id, workflow_name, waiting_since,
+          goal, goal_is_mine (links only then), run_id, root_process_id, workflow_name, waiting_since,
           execution_attempt (review only)
   error - true when the inbox could not be loaded
 {% endcomment %}
@@ -36,7 +36,7 @@ Context:
                         {% if item.kind == "review" %}<span class="ml-2 text-xs font-medium text-needs">Needs review</span>{% endif %}
                     </p>
                     <p class="truncate text-sm text-muted">
-                        {% if item.run_id %}<a href="/runs/{{ item.run_id }}/" class="hover:text-ink hover:underline">{{ item.goal|truncatechars:100 }}</a>{% else %}<a href="/processes/{{ item.root_process_id }}/trace/" class="hover:text-ink hover:underline">{{ item.goal|truncatechars:100 }}</a>{% endif %}
+                        {% if not item.goal_is_mine %}{{ item.goal|truncatechars:100 }}{% elif item.run_id %}<a href="/runs/{{ item.run_id }}/" class="hover:text-ink hover:underline">{{ item.goal|truncatechars:100 }}</a>{% else %}<a href="/processes/{{ item.root_process_id }}/trace/" class="hover:text-ink hover:underline">{{ item.goal|truncatechars:100 }}</a>{% endif %}
                     </p>
                     <p class="text-xs text-faint">
                         {{ item.workflow_name }}{% if item.title and item.title != item.task_name %} · {{ item.task_name }}{% endif %} ·

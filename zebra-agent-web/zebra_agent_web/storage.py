@@ -157,8 +157,7 @@ class DjangoStore(StateStore):
         @sync_to_async(thread_sensitive=False)
         def _save():
             props = process.properties or {}
-            # Stamp user_id from process properties; fall back to current request user.
-            user_id = props.get("__user_id__") or get_current_user_id()
+            user_id = props.get("__user_id__")
             project_id = props.get("__project_id__") or None
             defaults = {
                 "definition_id": process.definition_id,
@@ -171,11 +170,17 @@ class DjangoStore(StateStore):
                 "created_at": process.created_at,
                 "updated_at": process.updated_at,
                 "completed_at": process.completed_at,
-                "user_id": user_id,
                 "project_id": project_id,
             }
+            # Without a user of its own, a new process gets the request's user and keeps it:
+            # a later save by the daemon, or in another user's request, must not change it (#370).
+            if user_id:
+                defaults["user_id"] = user_id
+            on_create = {**defaults, "user_id": user_id or get_current_user_id()}
             if not project_id:
-                ProcessInstanceModel.objects.update_or_create(id=process.id, defaults=defaults)
+                ProcessInstanceModel.objects.update_or_create(
+                    id=process.id, defaults=defaults, create_defaults=on_create
+                )
                 return
             with transaction.atomic():
                 # Without this, a daemon holding a deleted goal in memory would write it back.
@@ -185,7 +190,9 @@ class DjangoStore(StateStore):
                     and not ProcessInstanceModel.objects.filter(id=process.id).exists()
                 ):
                     raise ProjectNotFoundError()
-                ProcessInstanceModel.objects.update_or_create(id=process.id, defaults=defaults)
+                ProcessInstanceModel.objects.update_or_create(
+                    id=process.id, defaults=defaults, create_defaults=on_create
+                )
 
         await _save()
 
@@ -396,7 +403,10 @@ class DjangoStore(StateStore):
         return await _delete()
 
     async def get_ready_tasks(self) -> list[TaskInstance]:
-        """Get all tasks in READY state across all processes."""
+        """Get all tasks in READY state across all processes, whoever they belong to.
+
+        The daemon needs them all; web views check each with ``api.ownership`` (#370).
+        """
 
         @sync_to_async(thread_sensitive=False)
         def _get():

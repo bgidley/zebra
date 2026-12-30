@@ -16,6 +16,8 @@ from zebra.core.exceptions import InvalidStateTransitionError, TaskNotFoundError
 from zebra.core.models import ProcessState, TaskInstance, TaskState
 from zebra.storage.base import StateStore
 
+from zebra_agent_web.api.ownership import Viewer
+
 logger = logging.getLogger(__name__)
 
 _TERMINAL = {ProcessState.COMPLETE, ProcessState.FAILED}
@@ -65,6 +67,24 @@ async def find_review_tasks(store: StateStore, run_id: str | None = None) -> lis
             }
         )
     return results
+
+
+async def own_review_tasks(
+    store: StateStore, viewer: Viewer, run_id: str | None = None
+) -> list[dict]:
+    """The tasks of ``find_review_tasks`` that are the viewer's (#370)."""
+    return [
+        t
+        for t in await find_review_tasks(store, run_id=run_id)
+        if await viewer.process(t["process_id"])
+    ]
+
+
+async def check_own_task(viewer: Viewer, task_id: str) -> None:
+    """Raise ``TaskNotFoundError`` unless the task is on a process of the viewer's (#370)."""
+    found = await viewer.task(task_id)
+    if found is None or not await viewer.owns(found.process):
+        raise TaskNotFoundError(f"Task {task_id} not found")
 
 
 async def _load_flagged(wf_engine: WorkflowEngine, task_id: str) -> TaskInstance:

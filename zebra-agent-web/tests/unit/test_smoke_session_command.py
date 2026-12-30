@@ -33,6 +33,7 @@ def _session(*args: str) -> str:
     return out.getvalue().strip()
 
 
+@pytest.mark.django_db(transaction=True)
 def test_session_logs_in_the_smoke_user(client, completed_setup, empty_store):
     get_user_model().objects.create_user("smoke", password="x")
     client.cookies["sessionid"] = _session()
