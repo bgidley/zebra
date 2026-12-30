@@ -38,7 +38,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 SKIPPED_ROUTES = {
     "auth_logout": "would sign the walker out",
     "onboarding_resume": "opened by its secret token, for visitors without an account",
-    # Shared library, no user data; async DRF views that have never worked (#WFAPI)
+    # Shared library, no user data; async DRF views that have never worked (#375)
     "api_workflows_list": "",
     "api_workflow_detail": "",
     "api_workflow_stats": "",
