@@ -13,6 +13,7 @@ from zebra.forms import coerce_form_data, schema_to_form, validate_form_data
 from zebra_agent_web.api import agent_engine, bulk_tasks, engine
 from zebra_agent_web.api.commons_identity import is_owner
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.task_schema import prior_outputs
 
 IDS_FIELD = "bulk_task_ids"
 _NOT_ANSWERS = {IDS_FIELD, "csrfmiddlewaretoken", "next_route"}
@@ -23,6 +24,22 @@ async def _selected(ids: list[str]) -> list[dict]:
     await agent_engine.ensure_initialized()
     wanted = set(ids)
     return [i for i in await inbox_items(engine.get_store()) if i["id"] in wanted]
+
+
+async def _with_details(item: dict) -> dict:
+    """The item plus everything its own page shows above the fields to fill in."""
+    store = engine.get_store()
+    process = await store.load_process(item["process_id"])
+    definition = await store.load_definition(process.definition_id)
+    question = item["question"]
+    return {
+        **item,
+        "description": question.schema.get("description", ""),
+        "details": schema_to_form({"properties": question.read_only}).fields,
+        "prior_outputs": prior_outputs(
+            definition, definition.tasks[question.task_id], process.properties or {}
+        ),
+    }
 
 
 def _inbox_url(**counts: int) -> str:
@@ -40,16 +57,11 @@ async def bulk_answer(request):
 
     question = items[0]["question"]
     schema = question.editable_schema
+    titles = {i["title"] or i["task_name"] for i in items}
     context = {
-        "items": [
-            {
-                **i,
-                "description": i["question"].schema.get("description", ""),
-                "details": schema_to_form({"properties": i["question"].read_only}).fields,
-            }
-            for i in items
-        ],
-        "title": items[0]["title"] or items[0]["task_name"],
+        "items": [await _with_details(i) for i in items],
+        # Titles can name the thing asked about ("Review change for #12")
+        "title": titles.pop() if len(titles) == 1 else items[0]["task_name"],
         "form": schema_to_form(schema),
         "routes": question.routes,
         "ids_field": IDS_FIELD,
@@ -78,7 +90,11 @@ async def bulk_answer(request):
         return render(request, "pages/tasks_bulk_answer.html", context, status=400)
 
     sent = bulk_tasks.start_answers(
-        engine.get_engine(), items, answer, next_route if question.routes else None
+        engine.get_engine(),
+        items,
+        answer,
+        next_route if question.routes else None,
+        timeout=agent_engine.get_agent_loop().goal_timeout,
     )
     return redirect(_inbox_url(answering=sent))
 

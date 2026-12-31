@@ -37,8 +37,9 @@ def shared_question_key(items: list[dict]) -> str:
 
 
 def answerable_together(item: dict) -> bool:
-    """Whether *item* may be answered along with others: not a review or an owner approval."""
-    return item["kind"] == "human" and not item["owner_only"]
+    """Whether *item* may be answered along with others: not a review, an owner approval
+    or a task with a malformed form."""
+    return item["kind"] == "human" and not item["owner_only"] and item["question"] is not None
 
 
 def repeated_questions(items: list[dict]) -> list[dict]:
@@ -53,12 +54,18 @@ def repeated_questions(items: list[dict]) -> list[dict]:
 
 
 def start_answers(
-    wf_engine: WorkflowEngine, items: list[dict], answer: dict[str, Any], next_route: str | None
+    wf_engine: WorkflowEngine,
+    items: list[dict],
+    answer: dict[str, Any],
+    next_route: str | None,
+    *,
+    timeout: float,
 ) -> int:
     """Send *answer* to every item in the background; returns how many are being sent.
 
     An item already being answered is skipped. Items leave the inbox at once and come
-    back if their answer could not be stored.
+    back if their answer could not be stored. A goal still running *timeout* seconds
+    after its answer is failed, as any goal is (#142), so it can't hold up the others.
     """
     by_process: dict[str, list[tuple[str, TaskResult]]] = {}
     for item in items:
@@ -69,7 +76,7 @@ def start_answers(
         result = TaskResult(success=True, output=output, next_route=next_route)
         by_process.setdefault(item["process_id"], []).append((item["id"], result))
     if by_process:
-        task = asyncio.create_task(_send(wf_engine, list(by_process.values())))
+        task = asyncio.create_task(_send(wf_engine, by_process, timeout))
         _background.add(task)
         task.add_done_callback(_background.discard)
     return sum(len(answers) for answers in by_process.values())
@@ -83,22 +90,28 @@ def _read_only_values(question: Question) -> dict[str, Any]:
     return coerce_form_data({"properties": question.read_only}, raw)
 
 
-async def _send(wf_engine: WorkflowEngine, processes: list[list[tuple[str, TaskResult]]]) -> None:
+async def _send(
+    wf_engine: WorkflowEngine, by_process: dict[str, list[tuple[str, TaskResult]]], timeout: float
+) -> None:
     limit = asyncio.Semaphore(MAX_PARALLEL_GOALS)
 
-    async def _answer_process(answers: list[tuple[str, TaskResult]]) -> None:
+    async def _answer_process(process_id: str, answers: list[tuple[str, TaskResult]]) -> None:
         # One at a time within a process: each answer is written to its properties.
         try:
             async with limit:
                 for task_id, result in answers:
                     try:
-                        await wf_engine.complete_task(task_id, result)
+                        async with asyncio.timeout(timeout) as limit_reached:
+                            await wf_engine.complete_task(task_id, result)
                     except Exception:
+                        if limit_reached.expired():
+                            reason = f"Timed out after {timeout}s"
+                            await manual_review.fail_run(wf_engine, process_id, reason)
                         logger.exception("Bulk answer to task %s failed", task_id)
         finally:
             answering.difference_update(task_id for task_id, _ in answers)
 
-    await asyncio.gather(*(_answer_process(answers) for answers in processes))
+    await asyncio.gather(*(_answer_process(pid, answers) for pid, answers in by_process.items()))
 
 
 async def clear(wf_engine: WorkflowEngine, items: list[dict], *, is_owner: bool) -> int:

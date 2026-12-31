@@ -17,7 +17,7 @@ from zebra.storage.base import StateStore
 
 from zebra_agent_web.api import manual_review
 from zebra_agent_web.api.commons_import import owner_only
-from zebra_agent_web.api.question import question_for
+from zebra_agent_web.api.question import Question, question_for
 
 logger = logging.getLogger(__name__)
 
@@ -72,13 +72,23 @@ class _Lookup:
         }
 
 
+def _question(definition, task_def, props: dict) -> Question | None:
+    """The task's question, or None if its form is malformed: it must still be listed."""
+    try:
+        return question_for(definition, task_def, props)
+    except Exception:
+        logger.warning("Task %s has a malformed form", task_def.id, exc_info=True)
+        return None
+
+
 async def inbox_items(store: StateStore) -> list[dict]:
     """Return every item waiting on a human, oldest first.
 
     Each item has ``id``, ``kind`` (``"human"`` or ``"review"``), ``task_name``,
     ``title`` (form title, human items only), ``process_id``, ``root_process_id``,
     ``run_id``, ``goal``, ``workflow_name`` and ``waiting_since``. Human items also
-    have ``owner_only`` and ``question`` (``api.question.Question``); review items
+    have ``owner_only`` and ``question`` (``api.question.Question``, None if
+    the form is malformed); review items
     ``execution_attempt``.
     """
     lookup = _Lookup(store)
@@ -106,7 +116,7 @@ async def inbox_items(store: StateStore) -> list[dict]:
                 "process_id": process.id,
                 "waiting_since": task.created_at,
                 "owner_only": owner_only(task_def),
-                "question": question_for(definition, task_def, props),
+                "question": _question(definition, task_def, props),
                 **await lookup.context(process),
             }
         )
