@@ -54,7 +54,7 @@ Context:
                 {% if item.goal_is_mine %}
                 <input type="checkbox" name="bulk_task_ids" value="{{ item.id }}" form="bulk-form"
                        autocomplete="off" x-model="selected" class="mt-1 rounded"
-                       data-question="{% if item.kind == "human" and not item.owner_only %}{{ item.question.key }}{% endif %}"
+                       data-question="{% if item.question and not item.owner_only %}{{ item.question.key }}{% endif %}"
                        aria-label="Select {{ item.title|default:item.task_name }}: {{ item.goal|truncatechars:60 }}">
                 {% endif %}
                 <span class="mt-1.5">{% include "components/state_dot.html" with state="needs" %}</span>

@@ -3,7 +3,7 @@
 import pytest
 
 from zebra.core.engine import WorkflowEngine
-from zebra.core.exceptions import InvalidStateTransitionError, ProcessNotFoundError
+from zebra.core.exceptions import InvalidStateTransitionError, LockError, ProcessNotFoundError
 from zebra.core.models import (
     ProcessDefinition,
     ProcessState,
@@ -536,3 +536,54 @@ class TestStartAtTasks:
 
         with pytest.raises(KeyError, match="missing"):
             await engine.start_process(process.id, start_task_ids=["missing"])
+
+
+class TestCompleteTaskFailure:
+    """A completion that fails before routing must not strand the process (#372)."""
+
+    @staticmethod
+    async def _waiting(engine, store):
+        definition = ProcessDefinition(
+            id="ask",
+            name="Ask",
+            first_task_id="ask",
+            tasks={
+                "ask": TaskDefinition(id="ask", name="Ask", auto=False),
+                "after": TaskDefinition(id="after", name="After", auto=False),
+            },
+            routings=[RoutingDefinition(id="r", source_task_id="ask", dest_task_id="after")],
+        )
+        await store.save_definition(definition)
+        process = await engine.create_process(definition)
+        await engine.start_process(process.id)
+        [task] = await engine.get_pending_tasks(process.id)
+        return process, task
+
+    async def test_task_waits_again_when_the_lock_is_refused(self, engine, store, monkeypatch):
+        process, task = await self._waiting(engine, store)
+        acquire = store.acquire_lock
+
+        async def _refused(*args, **kwargs):
+            return False
+
+        monkeypatch.setattr(store, "acquire_lock", _refused)
+        with pytest.raises(LockError):
+            await engine.complete_task(task.id, TaskResult.ok(output="a"))
+        assert [t.id for t in await engine.get_pending_tasks(process.id)] == [task.id]
+
+        monkeypatch.setattr(store, "acquire_lock", acquire)
+        [created] = await engine.complete_task(task.id, TaskResult.ok(output="b"))
+        assert created.task_definition_id == "after"
+
+    async def test_task_that_already_routed_is_not_put_back(self, engine, store, monkeypatch):
+        process, task = await self._waiting(engine, store)
+
+        async def _broken(task_id):
+            raise RuntimeError("database unavailable")
+
+        monkeypatch.setattr(store, "delete_task", _broken)
+        with pytest.raises(RuntimeError):
+            await engine.complete_task(task.id, TaskResult.ok(output="a"))
+
+        pending = await engine.get_pending_tasks(process.id)
+        assert [t.task_definition_id for t in pending] == ["after"]

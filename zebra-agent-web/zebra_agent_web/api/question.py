@@ -23,6 +23,7 @@ class Question:
     """
 
     key: str
+    task_id: str
     schema: dict[str, Any]
     routes: tuple[str, ...]
 
@@ -58,7 +59,7 @@ def question_for(
             ],
         )
     )
-    question = Question("", task_schema(task_def, process_properties), routes)
+    question = Question("", task_def.id, task_schema(task_def, process_properties), routes)
     editable = question.editable_schema
     asked = [
         definition.name,
@@ -68,4 +69,4 @@ def question_for(
         routes,
     ]
     digest = hashlib.sha256(json.dumps(asked, sort_keys=True, default=str).encode()).hexdigest()
-    return Question(digest[:16], question.schema, routes)
+    return Question(digest[:16], task_def.id, question.schema, routes)

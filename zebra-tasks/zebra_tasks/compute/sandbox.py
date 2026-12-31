@@ -43,6 +43,9 @@ BLOCKED_BUILTINS = frozenset(
     {"eval", "exec", "compile", "__import__", "open", "input", "breakpoint"}
 )
 
+# Builtins that run but never hold workflow data; code using them to find it reads nothing (#373)
+NAMESPACE_BUILTINS = frozenset({"globals", "locals"})
+
 # Names already imported into the namespace, so code may use them without ``import``
 PRELOADED = ("math", "json", "datetime", "re", "random")
 
@@ -96,9 +99,11 @@ def describe_contract() -> str:
         f"- Not available: {', '.join(sorted(BLOCKED_BUILTINS - {'__import__'}))}. "
         "No file, network or process access.\n"
         "- `props` is a dict of the workflow's process properties (read it, do not rely on "
-        "writing to it).\n"
+        "writing to it). An earlier task's value is `props['<output_key>']`; it is not a global "
+        "variable, so never look for it with globals() or locals().\n"
         "- Assign the final value to a variable named `result`; it is stored as the task's "
-        "result and must be JSON-serializable.\n"
+        "result and must be JSON-serializable. Later tasks read it as {output_key} or "
+        "{output_key.field} in double braces; there is no extra `.result` level.\n"
         "- print() output is captured separately as stdout."
     )
 
@@ -122,9 +127,9 @@ def check_code(code: str) -> list[str]:
     """Statically find contract violations in literal code.
 
     Best effort: reports ``import x`` / ``from x import y`` (and ``__import__("x")`` with a
-    literal name) of a module the import gate refuses, and uses of a blocked builtin the code
-    does not rebind itself. Dynamic tricks are left to the run-time gate. A syntax error returns
-    no findings (the run reports it).
+    literal name) of a module the import gate refuses, and uses of a blocked builtin or of
+    ``globals`` / ``locals`` (#373) the code does not rebind itself. Dynamic tricks are left to
+    the run-time gate. A syntax error returns no findings (the run reports it).
 
     Returns:
         One message per finding, each naming the offending module or builtin.
@@ -156,6 +161,11 @@ def check_code(code: str) -> list[str]:
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             if node.id in BLOCKED_BUILTINS - {"__import__"} and node.id not in bound:
                 findings.append(f"use of blocked builtin '{node.id}'")
+            elif node.id in NAMESPACE_BUILTINS and node.id not in bound:
+                findings.append(
+                    f"use of '{node.id}()': workflow properties are not variables, "
+                    "read them from the `props` dict"
+                )
     return findings
 
 

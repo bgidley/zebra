@@ -567,7 +567,9 @@ class WorkflowLibrary:
         Raises:
             ValueError: If the YAML does not parse or is not a mapping (#158).
             WorkflowContractError: A ``ValueError`` when ``validate_contracts`` finds errors
-                (#271); a definition that does not load is left to the loader's own checks.
+                (#271), a routing condition is unknown (#373) or ``python_exec`` code breaks
+                the sandbox contract (#323); a definition that does not load is left to the
+                loader's own checks.
             LeakGuardRejected: If the exposure rejects hits and the guard found some.
             AdoptionRefused: ``writer="adopt"`` with a hash mismatch, a taken name or
                 a block that must not be shared.
@@ -797,11 +799,35 @@ class WorkflowLibrary:
             if finding.severity != ERROR:
                 logger.warning("Workflow %r: %s", name, finding)
         errors = [str(f) for f in findings if f.severity == ERROR]
+        errors += WorkflowLibrary._condition_errors(definition)
         errors += WorkflowLibrary._sandbox_errors(definition)
         if errors:
             raise WorkflowContractError(
                 f"Workflow {name!r} breaks its contracts: " + "; ".join(errors)
             )
+
+    @staticmethod
+    def _condition_errors(definition: Any) -> list[str]:
+        """Routing conditions the engine does not know (#373).
+
+        A condition is the name of a registered condition, not an expression; the engine
+        treats an unknown one as true, so the first such routing would always fire.
+        """
+        from zebra.tasks.actions import get_default_conditions
+
+        from zebra_agent.ioc.discovery import discover_conditions
+
+        used = [r for r in definition.routings if r.condition is not None]
+        if not used:
+            return []
+        known = set(get_default_conditions()) | set(discover_conditions())
+        return [
+            f"routing '{r.source_task_id}' -> '{r.dest_task_id}': unknown condition "
+            f"{r.condition!r} (a condition is one of {', '.join(sorted(known))}; "
+            "expressions are not supported)"
+            for r in used
+            if r.condition not in known
+        ]
 
     @staticmethod
     def _sandbox_errors(definition: Any) -> list[str]:

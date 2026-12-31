@@ -19,7 +19,7 @@ from zebra.storage.base import StateStore
 from zebra_agent_web.api import manual_review
 from zebra_agent_web.api.commons_import import owner_only
 from zebra_agent_web.api.ownership import Viewer
-from zebra_agent_web.api.question import question_for
+from zebra_agent_web.api.question import Question, question_for
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,15 @@ async def _context(viewer: Viewer, process: ProcessInstance) -> dict:
     }
 
 
+def _question(definition, task_def, props: dict) -> Question | None:
+    """The task's question, or None if its form is malformed: it must still be listed."""
+    try:
+        return question_for(definition, task_def, props)
+    except Exception:
+        logger.warning("Task %s has a malformed form", task_def.id, exc_info=True)
+        return None
+
+
 async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
     """Return every item waiting on *viewer*, oldest first.
 
@@ -65,7 +74,8 @@ async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
     ``run_id``, ``goal``, ``workflow_name``, ``waiting_since`` and ``goal_is_mine``
     (False for an ``owner_only`` task on another user's goal, whose pages the owner may
     not open). Human items also have ``owner_only`` and ``question``
-    (``api.question.Question``); review items ``execution_attempt``.
+    (``api.question.Question``, None if the form is malformed); review items
+    ``execution_attempt``.
     """
     items: list[dict] = []
 
@@ -94,7 +104,7 @@ async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
                 "process_id": process.id,
                 "waiting_since": task.created_at,
                 "owner_only": owner_only(task_def),
-                "question": question_for(definition, task_def, props),
+                "question": _question(definition, task_def, props),
                 **await _context(viewer, process),
             }
         )
