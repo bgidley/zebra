@@ -444,7 +444,7 @@ async def test_clear_stops_the_parent_goal(authenticated_async_client, wf):
     await wf.store.save_definition(parent)
     root = await wf.create_process(parent, properties={"goal": "news"})
     await wf.start_process(root.id)
-    [child] = await wf.store.list_child_processes(root.id)
+    [child] = await wf.store.list_child_processes(root.id, system=True)
     [task] = await _waiting(wf)
 
     await authenticated_async_client.post(CLEAR, _form(task))

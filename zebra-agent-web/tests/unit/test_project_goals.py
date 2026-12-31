@@ -202,7 +202,7 @@ async def _run(zebra, path: str, **kwargs):
     if path == "queue":
         process = await queue_goal(GOAL, **kwargs)
         await zebra.engine.start_process(process.id)
-        return await zebra.engine.store.load_process(process.id)
+        return await zebra.engine.store.load_process(process.id, system=True)
     result = await zebra.loop.process_goal(GOAL, **kwargs)
     return await _process_of(zebra, result.run_id)
 
@@ -296,7 +296,7 @@ async def test_goal_queued_before_archiving_still_runs(zebra):
 
     await zebra.engine.start_process(process.id)
 
-    process = await zebra.engine.store.load_process(process.id)
+    process = await zebra.engine.store.load_process(process.id, system=True)
     assert process.state == ProcessState.COMPLETE
     assert INSTRUCTIONS in zebra.llm.sent("execute")[0]
 
@@ -308,7 +308,7 @@ async def test_goal_fails_when_its_project_was_deleted(zebra):
 
     await zebra.engine.start_process(process.id)
 
-    process = await zebra.engine.store.load_process(process.id)
+    process = await zebra.engine.store.load_process(process.id, system=True)
     assert process.state == ProcessState.FAILED
     assert "project no longer exists" in process.properties["__error__"]
     assert zebra.llm.prompts == []
@@ -320,7 +320,7 @@ async def test_child_processes_carry_the_project(zebra, path):
 
     root = await _run(zebra, path, project_id=project_id)
 
-    (child,) = await zebra.engine.store.list_child_processes(root.id)
+    (child,) = await zebra.engine.store.list_child_processes(root.id, system=True)
     assert child.properties["__project_id__"] == project_id
 
 
@@ -516,7 +516,7 @@ async def test_views_run_the_goal_in_the_project(zebra, view):
 
     assert response.status_code == 200
     (goal,) = await zebra.projects.list_goals(ALICE, project_id)
-    process = await zebra.engine.store.load_process(goal.process_id)
+    process = await zebra.engine.store.load_process(goal.process_id, system=True)
     assert process.properties["__project_id__"] == project_id
 
 
@@ -613,10 +613,10 @@ async def test_continued_run_stays_in_its_project(zebra, how):
     assert response.status_code in (200, 202)
     newest, first = await zebra.projects.list_goals(ALICE, project_id)
     assert first.run_id == run_id
-    process = await zebra.engine.store.load_process(newest.process_id)
+    process = await zebra.engine.store.load_process(newest.process_id, system=True)
     if process.state == ProcessState.CREATED:
         await zebra.engine.start_process(process.id)
-        process = await zebra.engine.store.load_process(process.id)
+        process = await zebra.engine.store.load_process(process.id, system=True)
     # The assessor chose the same workflow: the selector never ran, the project still counts.
     assert process.properties["continuation_decision"] == "same_workflow"
     assert zebra.llm.sent("select") == []

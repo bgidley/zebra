@@ -196,7 +196,9 @@ async def test_retry_view_resets_task_and_schedules_rerun(client, wf_engine, bac
     # What the background worker does: re-run the task to completion
     SideEffectAction.crash = False
     await wf_engine.transition_task(task.id)
-    assert (await wf_engine.store.load_process(process.id)).state == ProcessState.COMPLETE
+    assert (
+        await wf_engine.store.load_process(process.id, system=True)
+    ).state == ProcessState.COMPLETE
 
 
 async def test_retry_view_rejects_unflagged_task(client, wf_engine, background):
@@ -217,7 +219,7 @@ async def test_fail_view_fails_process_and_ancestors(client, wf_engine):
 
     assert response.status_code == 200
     for pid in (child.id, parent.id):
-        process = await wf_engine.store.load_process(pid)
+        process = await wf_engine.store.load_process(pid, system=True)
         assert process.state == ProcessState.FAILED
         assert "manual review" in process.properties["__error__"]
 
@@ -266,7 +268,7 @@ async def test_api_fail_with_reason(client, wf_engine):
 
     assert response.status_code == 200
     assert response.json()["failed_process_ids"] == [process.id]
-    failed = await wf_engine.store.load_process(process.id)
+    failed = await wf_engine.store.load_process(process.id, system=True)
     assert failed.state == ProcessState.FAILED
     assert failed.properties["__error__"] == "Email already sent"
 
