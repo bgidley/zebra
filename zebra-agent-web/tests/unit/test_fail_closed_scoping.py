@@ -319,6 +319,7 @@ REQUEST_CODE = {
     "zebra-agent-web/zebra_agent_web/api/" + name
     for name in (
         "bug_reports.py",
+        "bulk_task_views.py",
         "consumers.py",
         "inbox.py",
         "manual_review.py",

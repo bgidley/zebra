@@ -651,7 +651,9 @@ class WorkflowEngine:
             )
 
         waiting = task
-        known_task_ids = {t.id for t in await self.store.load_tasks_for_process(task.process_id)}
+        known_task_ids = {
+            t.id for t in await self.store.load_tasks_for_process(task.process_id, system=True)
+        }
 
         # Update task with result
         # Store full result as dict to preserve next_route for routing conditions
@@ -693,13 +695,13 @@ class WorkflowEngine:
         task on its process would strand the process: nothing re-routes it.
         """
         try:
-            stored = await self.store.load_task(task.id)
-            process = await self.store.load_process(task.process_id)
+            stored = await self.store.load_task(task.id, system=True)
+            process = await self.store.load_process(task.process_id, system=True)
             if stored is None or stored.state != TaskState.COMPLETE:
                 return
             if process is None or process.state in _TERMINAL_PROCESS_STATES:
                 return
-            tasks = await self.store.load_tasks_for_process(task.process_id)
+            tasks = await self.store.load_tasks_for_process(task.process_id, system=True)
             if any(t.id not in known_task_ids for t in tasks):
                 return
             await self.store.save_task(task)
