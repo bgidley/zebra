@@ -29,7 +29,9 @@ def mock_task():
 def mock_context():
     """Create a mock execution context."""
     context = MagicMock()
-    context.store.process_owner = AsyncMock(return_value=None)
+    context.store.process_owner = AsyncMock(
+        side_effect=lambda process: process.properties.get("__user_id__")
+    )
     context.process = MagicMock()
     context.process.id = "process-1"
     context.process.properties = {}
