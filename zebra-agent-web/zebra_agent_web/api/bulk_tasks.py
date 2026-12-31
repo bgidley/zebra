@@ -114,14 +114,15 @@ async def _send(
     await asyncio.gather(*(_answer_process(pid, answers) for pid, answers in by_process.items()))
 
 
-async def clear(wf_engine: WorkflowEngine, items: list[dict], *, is_owner: bool) -> int:
+async def clear(wf_engine: WorkflowEngine, items: list[dict]) -> int:
     """Stop the goals of *items*; returns how many items were cleared.
 
-    An owner-only task is left alone unless *is_owner*.
+    An owner-only task on another user's goal is left alone: the Zebra's owner may answer
+    it, but not stop the goal (#370).
     """
     cleared = 0
     for item in items:
-        if item.get("owner_only") and not is_owner:
+        if not item["goal_is_mine"]:
             continue
         try:
             await manual_review.fail_run(wf_engine, item["process_id"], CLEARED_REASON)

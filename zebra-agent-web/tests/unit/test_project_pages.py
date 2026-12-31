@@ -433,7 +433,7 @@ def test_history_shows_each_status_in_words_and_links_runs(alice, history):
 def test_a_waiting_goal_links_to_its_task(kind, target, alice, history, monkeypatch):
     history.rows = [_row("waiting")]
 
-    async def inbox_items(store):
+    async def inbox_items(store, viewer):
         return [
             {"id": "other", "kind": "human", "root_process_id": "someone-elses"},
             {"id": "task-9", "kind": kind, "root_process_id": "proc-waiting"},
@@ -450,7 +450,7 @@ def test_a_waiting_goal_links_to_its_task(kind, target, alice, history, monkeypa
 def test_the_page_survives_a_failed_task_lookup(alice, history, monkeypatch):
     history.rows = [_row("waiting")]
 
-    async def inbox_items(store):
+    async def inbox_items(store, viewer):
         raise RuntimeError("store down")
 
     monkeypatch.setattr(inbox, "inbox_items", inbox_items)

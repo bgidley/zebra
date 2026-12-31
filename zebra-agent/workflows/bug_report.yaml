@@ -16,7 +16,7 @@
 # This workflow is a system workflow — the goal selector never picks it.
 
 name: "Bug Report"
-version: 1
+version: 2
 description: "Record a bug report from the web UI and hold it for review."
 tags: ["system", "bug-report"]
 use_when: "INTERNAL USE ONLY — started by the web UI's Report a bug button"
@@ -27,6 +27,8 @@ tasks:
     name: "Review Bug Report"
     auto: false
     properties:
+      # The Zebra's owner reviews every user's reports (#370)
+      owner_only: true
       schema:
         type: object
         title: "Review bug report"

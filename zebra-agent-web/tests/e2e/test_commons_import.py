@@ -183,7 +183,7 @@ async def test_owner_approves_import_then_runs_ask_first(
     assert approval.task_definition_id == "owner_approval"
     assert _adopted(workflow_library) == []
 
-    # Someone else cannot approve it
+    # Someone else cannot approve it, nor learn that it exists (#370)
     from django.contrib.auth import get_user_model
     from django.test import AsyncClient
 
@@ -195,7 +195,7 @@ async def test_owner_approves_import_then_runs_ask_first(
         {"result": {"decision": "adopt"}},
         content_type="application/json",
     )
-    assert refused.status_code == 403
+    assert refused.status_code == 404
 
     done = await owner_client.post(
         f"/api/tasks/{approval.id}/complete/",

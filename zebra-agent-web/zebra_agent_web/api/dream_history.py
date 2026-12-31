@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from django.db.models import Q
+
 from zebra_agent_web.api.models import (
     ProcessDefinitionModel,
     ProcessInstanceModel,
@@ -34,29 +36,29 @@ VERDICTS = {
 }
 
 
-def recent_dream_cycles(limit: int = 20) -> list[dict[str, Any]]:
-    """Return the newest *limit* dream cycles, newest first (sync ORM).
+def recent_dream_cycles(limit: int = 20, mine: Q = Q()) -> list[dict[str, Any]]:  # noqa: B008
+    """Return the newest *limit* dream cycles matching *mine*, newest first (sync ORM).
 
-    Not user-scoped: dream cycles are system processes, and scheduled ones
-    carry no user.
+    Dream cycles are system processes: the page passes ``system_process_filter``, which
+    shows them all to the Zebra's owner and nobody else (#370).
     """
     definition_ids = ProcessDefinitionModel.objects.filter(name=DREAM_CYCLE_WORKFLOW).values_list(
         "id", flat=True
     )
     models = ProcessInstanceModel.objects.filter(
-        definition_id__in=list(definition_ids), parent_process_id__isnull=True
+        mine, definition_id__in=list(definition_ids), parent_process_id__isnull=True
     ).order_by("-created_at")[:limit]
     return [summarize_cycle(m) for m in models]
 
 
-def recent_improvement_requests(limit: int = 20) -> list[dict[str, Any]]:
-    """Return the newest *limit* Zebra improvement requests, newest first (sync ORM)."""
+def recent_improvement_requests(limit: int = 20, mine: Q = Q()) -> list[dict[str, Any]]:  # noqa: B008
+    """Return the newest *limit* improvement requests matching *mine*, newest first (sync ORM)."""
     definition_ids = ProcessDefinitionModel.objects.filter(name=IMPROVEMENT_WORKFLOW).values_list(
         "id", flat=True
     )
-    models = ProcessInstanceModel.objects.filter(definition_id__in=list(definition_ids)).order_by(
-        "-created_at"
-    )[:limit]
+    models = ProcessInstanceModel.objects.filter(
+        mine, definition_id__in=list(definition_ids)
+    ).order_by("-created_at")[:limit]
     return [summarize_request(m) for m in models]
 
 

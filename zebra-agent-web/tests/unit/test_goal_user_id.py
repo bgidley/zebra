@@ -83,7 +83,7 @@ def test_api_execute_goal_runs_as_authenticated_user(owner):
     }
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 def test_api_continue_passes_identity_to_queue_goal(owner):
     """The API continue endpoint already passed user_id; it now carries identity too."""
     set_identity_sync("Ben")
@@ -91,7 +91,7 @@ def test_api_continue_passes_identity_to_queue_goal(owner):
     process.id = "proc-1"
     process.properties = {"run_id": "new-run"}
     queue = AsyncMock(return_value=process)
-    run = MagicMock(goal="g")
+    run = MagicMock(goal="g", user_id=owner.id)
     metrics = MagicMock(get_run=AsyncMock(return_value=run))
     fake = MagicMock(ensure_initialized=AsyncMock())
     fake.get_metrics.return_value = metrics

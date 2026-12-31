@@ -21,8 +21,9 @@ from zebra.core.models import (
 from zebra.storage.memory import InMemoryStore
 from zebra.tasks.base import ExecutionContext, TaskAction
 from zebra.tasks.registry import ActionRegistry
-from zebra_agent_web.api import agent_engine, bulk_task_views, bulk_tasks, engine, inbox
+from zebra_agent_web.api import agent_engine, bulk_tasks, engine, inbox
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.ownership import Viewer
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -159,7 +160,7 @@ async def _settle() -> None:
 
 
 async def _waiting(wf) -> list[str]:
-    return [i["id"] for i in await inbox_items(wf.store)]
+    return [i["id"] for i in await inbox_items(wf.store, Viewer(wf.store, 0, is_owner=True))]
 
 
 async def _state(wf, process_id: str) -> ProcessState:
@@ -240,7 +241,7 @@ async def test_a_different_prefilled_value_is_a_different_question(wf):
     for what in ("x", "x", "y"):
         await _ask(wf, "prefilled", what=what)
 
-    items = await inbox_items(wf.store)
+    items = await inbox_items(wf.store, Viewer(wf.store, 0, is_owner=True))
 
     by_what = {}
     for i in items:
@@ -461,7 +462,7 @@ async def test_only_the_owner_clears_owner_only_tasks(
     async def _is_owner(user):
         return owner
 
-    monkeypatch.setattr(bulk_task_views, "is_owner", _is_owner)
+    monkeypatch.setattr("zebra_agent_web.api.ownership.is_owner", _is_owner)
 
     response = await authenticated_async_client.post(CLEAR, _form(task))
 

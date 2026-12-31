@@ -51,7 +51,7 @@
                     {% if r.notes %}<p class="text-sm text-muted">{{ r.notes }}</p>{% endif %}
                 </div>
                 <div class="flex shrink-0 flex-col items-end gap-2">
-                    {% if r.review_task_id %}
+                    {% if r.review_task_id and can_review %}
                     <a href="{% url 'human_task_form' task_id=r.review_task_id %}" class="btn btn-primary btn-sm">Review</a>
                     {% endif %}
                     <button type="button" class="text-xs text-muted hover:text-ink" @click="expanded = !expanded"

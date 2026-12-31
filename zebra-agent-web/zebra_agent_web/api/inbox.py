@@ -3,7 +3,8 @@
 ``inbox_items`` feeds the ``/tasks/`` page, the nav needs-you badge and the
 dashboard Needs-you strip, so all three agree. An item is either a READY human
 (``auto: false``) task on an unfinished process, or a task recovery flagged for
-manual review (#130).
+manual review (#130). It is listed for the user who can act on it (#370,
+``api.ownership``).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from zebra.storage.base import StateStore
 
 from zebra_agent_web.api import manual_review
 from zebra_agent_web.api.commons_import import owner_only
+from zebra_agent_web.api.ownership import Viewer
 from zebra_agent_web.api.question import Question, question_for
 
 logger = logging.getLogger(__name__)
@@ -28,48 +30,31 @@ _FINISHED = {ProcessState.COMPLETE, ProcessState.FAILED}
 answering: set[str] = set()
 
 
-class _Lookup:
-    """Per-call cache of processes and definitions, and root-goal resolution."""
-
-    def __init__(self, store: StateStore) -> None:
-        self._store = store
-        self._processes: dict[str, ProcessInstance | None] = {}
-        self._definitions: dict[str, object] = {}
-
-    async def process(self, process_id: str | None) -> ProcessInstance | None:
-        if process_id is None:
-            return None
-        if process_id not in self._processes:
-            self._processes[process_id] = await self._store.load_process(process_id)
-        return self._processes[process_id]
-
-    async def definition(self, definition_id: str):
-        if definition_id not in self._definitions:
-            self._definitions[definition_id] = await self._store.load_definition(definition_id)
-        return self._definitions[definition_id]
-
-    async def context(self, process: ProcessInstance) -> dict:
-        """Goal, run and workflow of the top-level process that owns *process*."""
-        run_id = None
-        root, seen = process, set()
-        while True:
-            run_id = run_id or (root.properties or {}).get("run_id")
-            parent = await self.process(root.parent_process_id)
-            if parent is None or parent.id in seen:
-                break
-            seen.add(root.id)
-            root = parent
-        props = root.properties or {}
-        definition = await self.definition(root.definition_id)
-        workflow = props.get("__workflow_name__") or (
-            definition.name if definition else root.definition_id
+async def _context(viewer: Viewer, process: ProcessInstance) -> dict:
+    """Goal, run and workflow of the top-level process that owns *process*."""
+    run_id = None
+    root, seen = process, set()
+    while True:
+        run_id = run_id or (root.properties or {}).get("run_id")
+        parent = (
+            await viewer.load_process(root.parent_process_id) if root.parent_process_id else None
         )
-        return {
-            "root_process_id": root.id,
-            "run_id": run_id,
-            "goal": props.get("goal") or workflow,
-            "workflow_name": workflow,
-        }
+        if parent is None or parent.id in seen:
+            break
+        seen.add(root.id)
+        root = parent
+    props = root.properties or {}
+    definition = await viewer.load_definition(root.definition_id)
+    workflow = props.get("__workflow_name__") or (
+        definition.name if definition else root.definition_id
+    )
+    return {
+        "root_process_id": root.id,
+        "run_id": run_id,
+        "goal": props.get("goal") or workflow,
+        "workflow_name": workflow,
+        "goal_is_mine": await viewer.owns(process),
+    }
 
 
 def _question(definition, task_def, props: dict) -> Question | None:
@@ -81,28 +66,30 @@ def _question(definition, task_def, props: dict) -> Question | None:
         return None
 
 
-async def inbox_items(store: StateStore) -> list[dict]:
-    """Return every item waiting on a human, oldest first.
+async def inbox_items(store: StateStore, viewer: Viewer) -> list[dict]:
+    """Return every item waiting on *viewer*, oldest first.
 
     Each item has ``id``, ``kind`` (``"human"`` or ``"review"``), ``task_name``,
     ``title`` (form title, human items only), ``process_id``, ``root_process_id``,
-    ``run_id``, ``goal``, ``workflow_name`` and ``waiting_since``. Human items also
-    have ``owner_only`` and ``question`` (``api.question.Question``, None if
-    the form is malformed); review items
+    ``run_id``, ``goal``, ``workflow_name``, ``waiting_since`` and ``goal_is_mine``
+    (False for an ``owner_only`` task on another user's goal, whose pages the owner may
+    not open). Human items also have ``owner_only`` and ``question``
+    (``api.question.Question``, None if the form is malformed); review items
     ``execution_attempt``.
     """
-    lookup = _Lookup(store)
     items: list[dict] = []
 
     for task in await store.get_ready_tasks():
         if task.id in answering:
             continue
-        process = await lookup.process(task.process_id)
+        process = await viewer.load_process(task.process_id)
         if process is None or process.state in _FINISHED:
             continue
-        definition = await lookup.definition(process.definition_id)
+        definition = await viewer.load_definition(process.definition_id)
         task_def = definition.tasks.get(task.task_definition_id) if definition else None
         if task_def is None or not is_human_task(task_def):
+            continue
+        if not await viewer.may_answer_task(process, task_def):
             continue
         props = process.properties or {}
         schema = resolve_task_schema(task_def.properties.get("schema"), props)
@@ -117,13 +104,13 @@ async def inbox_items(store: StateStore) -> list[dict]:
                 "waiting_since": task.created_at,
                 "owner_only": owner_only(task_def),
                 "question": _question(definition, task_def, props),
-                **await lookup.context(process),
+                **await _context(viewer, process),
             }
         )
 
     for review in await manual_review.find_review_tasks(store):
-        process = await lookup.process(review["process_id"])
-        if process is None:
+        process = await viewer.load_process(review["process_id"])
+        if process is None or not await viewer.owns(process):
             continue
         items.append(
             {
@@ -134,7 +121,7 @@ async def inbox_items(store: StateStore) -> list[dict]:
                 "process_id": review["process_id"],
                 "waiting_since": review["flagged_at"],
                 "execution_attempt": review["execution_attempt"],
-                **await lookup.context(process),
+                **await _context(viewer, process),
             }
         )
 

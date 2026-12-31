@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from django.db.models import Q
 from django.urls import Resolver404, resolve
 
 from zebra_agent_web.api.models import (
@@ -21,6 +22,7 @@ from zebra_agent_web.api.models import (
     ProcessInstanceModel,
     TaskInstanceModel,
 )
+from zebra_agent_web.api.ownership import Viewer
 from zebra_agent_web.api.version import _VERSION
 
 logger = logging.getLogger(__name__)
@@ -123,10 +125,13 @@ def resolve_page(page_url: str | None) -> dict[str, Any] | None:
     return {"path": path, "view": match.view_name, "kwargs": dict(match.kwargs)}
 
 
-async def linked_state(route: dict[str, Any] | None, store, metrics) -> dict[str, Any] | None:
+async def linked_state(
+    route: dict[str, Any] | None, viewer: Viewer, metrics
+) -> dict[str, Any] | None:
     """Record the state of the process, task or run the reported page showed.
 
-    Best effort: a lookup failure becomes a note rather than an error.
+    Best effort: a lookup failure becomes a note rather than an error. The page address
+    comes from the browser, so another user's ids are recorded as not found (#370).
     """
     if not route:
         return None
@@ -134,10 +139,11 @@ async def linked_state(route: dict[str, Any] | None, store, metrics) -> dict[str
     try:
         for key in _TASK_KWARGS:
             if kwargs.get(key):
-                task = await store.load_task(kwargs[key])
-                if task is None:
+                found = await viewer.task(kwargs[key])
+                if found is None:
                     return {"task_id": kwargs[key], "note": "Task not found"}
-                linked = await _process_state(store, task.process_id)
+                task = found.task
+                linked = await _process_state(viewer, task.process_id)
                 linked.update(
                     task_id=task.id,
                     task_definition_id=task.task_definition_id,
@@ -146,10 +152,10 @@ async def linked_state(route: dict[str, Any] | None, store, metrics) -> dict[str
                 return linked
         for key in _PROCESS_KWARGS:
             if kwargs.get(key):
-                return await _process_state(store, kwargs[key])
+                return await _process_state(viewer, kwargs[key])
         for key in _RUN_KWARGS:
             if kwargs.get(key) and metrics is not None:
-                run = await metrics.get_run(kwargs[key])
+                run = await viewer.run(metrics, kwargs[key])
                 if run is None:
                     return {"run_id": kwargs[key], "note": "Run not found in metrics"}
                 return {
@@ -166,11 +172,11 @@ async def linked_state(route: dict[str, Any] | None, store, metrics) -> dict[str
     return None
 
 
-async def _process_state(store, process_id: str) -> dict[str, Any]:
-    process = await store.load_process(process_id)
+async def _process_state(viewer: Viewer, process_id: str) -> dict[str, Any]:
+    process = await viewer.process(process_id)
     if process is None:
         return {"process_id": process_id, "note": "Process not found"}
-    definition = await store.load_definition(process.definition_id)
+    definition = await viewer.load_definition(process.definition_id)
     props = process.properties or {}
     return {
         "process_id": process.id,
@@ -271,13 +277,13 @@ def _code_block(value: Any) -> str:
     return "```json\n" + json.dumps(value, indent=2, default=str) + "\n```"
 
 
-def recent_bug_reports(limit: int = 50) -> list[dict[str, Any]]:
-    """Return the newest *limit* bug reports, newest first (sync ORM)."""
+def recent_bug_reports(limit: int = 50, mine: Q = Q()) -> list[dict[str, Any]]:  # noqa: B008
+    """Return the newest *limit* bug reports matching *mine*, newest first (sync ORM)."""
     definition_ids = ProcessDefinitionModel.objects.filter(name=BUG_REPORT_WORKFLOW).values_list(
         "id", flat=True
     )
     models = ProcessInstanceModel.objects.filter(
-        definition_id__in=list(definition_ids), parent_process_id__isnull=True
+        mine, definition_id__in=list(definition_ids), parent_process_id__isnull=True
     ).order_by("-created_at")[:limit]
     return [summarize_report(m) for m in models]
 

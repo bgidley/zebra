@@ -35,6 +35,7 @@ from zebra_agent.projects import (
 )
 
 from zebra_agent_web.api import agent_engine, engine, inbox
+from zebra_agent_web.api.ownership import viewer_for
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +189,7 @@ async def project_delete(request, projects, user_id, project_id):
 # ---------------------------------------------------------------------------
 
 
-async def _history(projects, user_id: int, project_id: str) -> list[dict]:
+async def _history(projects, user, project_id: str) -> list[dict]:
     """The goal history rows, each waiting one with a link to what it waits for."""
     from zebra_agent.goal_outcome import project_goal_history
 
@@ -197,19 +198,20 @@ async def _history(projects, user_id: int, project_id: str) -> list[dict]:
         projects,
         agent_engine.get_metrics(),
         engine.get_engine(),
-        user_id,
+        user.id,
         project_id,
         limit=_HISTORY_LIMIT,
     )
     waiting = {row.process_id for row in rows if row.status == "waiting" and row.process_id}
-    links = await _task_links(waiting) if waiting else {}
+    links = await _task_links(user, waiting) if waiting else {}
     return [{"row": row, "task_url": links.get(row.process_id)} for row in rows]
 
 
-async def _task_links(process_ids: set[str]) -> dict[str, str]:
+async def _task_links(user, process_ids: set[str]) -> dict[str, str]:
     """``{root process id: URL}`` of the oldest task each of these goals is waiting on."""
     try:
-        items = await inbox.inbox_items(engine.get_store())
+        store = engine.get_store()
+        items = await inbox.inbox_items(store, await viewer_for(user, store))
     except Exception:
         # The history still says "Waiting"; only the shortcut is missing.
         logger.exception("Could not look up pending tasks for project history")
@@ -240,7 +242,7 @@ async def _render_detail(
             "notes_used": notes_chars((n.title, n.text) for n in notes),
             "new_note": new_note or {},
             "note_error": note_error,
-            "history": await _history(projects, user_id, project_id),
+            "history": await _history(projects, request.user, project_id),
             "history_limit": _HISTORY_LIMIT,
             "limits": _LIMITS,
         },

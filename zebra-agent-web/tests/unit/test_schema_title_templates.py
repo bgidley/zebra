@@ -17,6 +17,7 @@ from zebra.core.models import (
 from zebra.forms import resolve_schema_templates as _resolve_schema_defaults
 from zebra.storage.memory import InMemoryStore
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.ownership import Viewer
 
 OFFER_TITLE = "Offer {{offer.name}} to the public Commons?"
 
@@ -66,7 +67,7 @@ async def test_inbox_title_is_resolved():
             id="p",
             definition_id="offer",
             state=ProcessState.RUNNING,
-            properties={"offer": {"name": "Answer Question"}},
+            properties={"offer": {"name": "Answer Question"}, "__user_id__": 1},
             created_at=now,
         )
     )
@@ -82,6 +83,6 @@ async def test_inbox_title_is_resolved():
         )
     )
 
-    [item] = await inbox_items(store)
+    [item] = await inbox_items(store, Viewer(store, 1, is_owner=False))
 
     assert item["title"] == "Offer Answer Question to the public Commons?"

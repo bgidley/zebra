@@ -11,26 +11,30 @@ from django.views.decorators.http import require_http_methods, require_POST
 from zebra.forms import coerce_form_data, schema_to_form, validate_form_data
 
 from zebra_agent_web.api import agent_engine, bulk_tasks, engine
-from zebra_agent_web.api.commons_identity import is_owner
 from zebra_agent_web.api.inbox import inbox_items
+from zebra_agent_web.api.ownership import Viewer, viewer_for
 from zebra_agent_web.api.task_schema import prior_outputs
 
 IDS_FIELD = "bulk_task_ids"
 _NOT_ANSWERS = {IDS_FIELD, "csrfmiddlewaretoken", "next_route"}
 
 
-async def _selected(ids: list[str]) -> list[dict]:
-    """The inbox items with these ids; any other id is ignored."""
+async def _selected(request, ids: list[str]) -> tuple[Viewer, list[dict]]:
+    """The user, and their inbox items with these ids; any other id is ignored."""
     await agent_engine.ensure_initialized()
     wanted = set(ids)
-    return [i for i in await inbox_items(engine.get_store()) if i["id"] in wanted]
-
-
-async def _with_details(item: dict) -> dict:
-    """The item plus everything its own page shows above the fields to fill in."""
     store = engine.get_store()
-    process = await store.load_process(item["process_id"])
-    definition = await store.load_definition(process.definition_id)
+    viewer = await viewer_for(request.user, store)
+    return viewer, [i for i in await inbox_items(store, viewer) if i["id"] in wanted]
+
+
+async def _with_details(viewer: Viewer, item: dict) -> dict:
+    """The item plus everything its own page shows above the fields to fill in.
+
+    ``inbox_items`` has checked that the item waits on *viewer*, who may so read its process.
+    """
+    process = await viewer.load_process(item["process_id"])
+    definition = await viewer.load_definition(process.definition_id)
     question = item["question"]
     return {
         **item,
@@ -49,7 +53,7 @@ def _inbox_url(**counts: int) -> str:
 @require_http_methods(["GET", "POST"])
 async def bulk_answer(request):
     """One form for several tasks that ask the same question."""
-    items = await _selected(getattr(request, request.method).getlist(IDS_FIELD))
+    viewer, items = await _selected(request, getattr(request, request.method).getlist(IDS_FIELD))
     if not items:
         return redirect("pending_tasks")
     if not bulk_tasks.shared_question_key(items):
@@ -59,7 +63,7 @@ async def bulk_answer(request):
     schema = question.editable_schema
     titles = {i["title"] or i["task_name"] for i in items}
     context = {
-        "items": [await _with_details(i) for i in items],
+        "items": [await _with_details(viewer, i) for i in items],
         # Titles can name the thing asked about ("Review change for #12")
         "title": titles.pop() if len(titles) == 1 else items[0]["task_name"],
         "form": schema_to_form(schema),
@@ -102,10 +106,8 @@ async def bulk_answer(request):
 @require_POST
 async def bulk_clear(request):
     """Stop the goals of the selected tasks (HTMX)."""
-    items = await _selected(request.POST.getlist(IDS_FIELD))
-    cleared = await bulk_tasks.clear(
-        engine.get_engine(), items, is_owner=await is_owner(await request.auser())
-    )
+    _, items = await _selected(request, request.POST.getlist(IDS_FIELD))
+    cleared = await bulk_tasks.clear(engine.get_engine(), items)
     url = _inbox_url(cleared=cleared)
     if request.headers.get("HX-Request"):
         return HttpResponse(headers={"HX-Redirect": url})

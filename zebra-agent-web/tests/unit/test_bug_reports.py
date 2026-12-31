@@ -20,6 +20,7 @@ from zebra.storage.memory import InMemoryStore
 from zebra.tasks.registry import ActionRegistry
 from zebra_agent.library import SYSTEM_TAG, WorkflowLibrary, list_goal_workflows
 from zebra_agent_web.api import bug_reports
+from zebra_agent_web.api.ownership import Viewer
 from zebra_agent_web.storage import DjangoStore
 
 WORKFLOW_PATH = (
@@ -149,12 +150,14 @@ async def test_linked_state_for_a_task_page_includes_its_process(definition):
     registry = ActionRegistry()
     registry.register_defaults()
     wf_engine = WorkflowEngine(store, registry)
-    process = await wf_engine.create_process(definition, properties={"__error__": "boom"})
+    process = await wf_engine.create_process(
+        definition, properties={"__error__": "boom", "__user_id__": 1}
+    )
     await wf_engine.start_process(process.id)
     [task] = await wf_engine.get_pending_tasks(process.id)
 
     route = {"kwargs": {"task_id": task.id}}
-    linked = await bug_reports.linked_state(route, store, metrics=None)
+    linked = await bug_reports.linked_state(route, Viewer(store, 1, is_owner=False), metrics=None)
 
     assert linked["process_id"] == process.id
     assert linked["workflow_name"] == "Bug Report"
@@ -171,6 +174,7 @@ async def test_linked_state_for_a_run_page_uses_metrics():
         error="timeout",
         started_at=datetime(2026, 10, 14, tzinfo=UTC),
         completed_at=None,
+        user_id=1,
     )
 
     class _Metrics:
@@ -178,7 +182,9 @@ async def test_linked_state_for_a_run_page_uses_metrics():
             return run if run_id == "run-1" else None
 
     linked = await bug_reports.linked_state(
-        {"kwargs": {"run_id": "run-1"}}, InMemoryStore(), _Metrics()
+        {"kwargs": {"run_id": "run-1"}},
+        Viewer(InMemoryStore(), 1, is_owner=False),
+        _Metrics(),
     )
     assert linked["workflow_name"] == "Answer Question"
     assert linked["error"] == "timeout"
@@ -190,7 +196,9 @@ async def test_linked_state_failure_is_a_note_not_an_error():
             raise RuntimeError("db down")
 
     linked = await bug_reports.linked_state(
-        {"kwargs": {"process_id": "p1"}}, _BrokenStore(), metrics=None
+        {"kwargs": {"process_id": "p1"}},
+        Viewer(_BrokenStore(), 1, is_owner=False),
+        metrics=None,
     )
     assert "db down" in linked["note"]
 
