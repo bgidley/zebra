@@ -727,7 +727,7 @@ async def test_a_deletion_during_a_goal_start_waits_and_is_refused(store, monkey
     await start
     with pytest.raises(ProjectBusyError):
         await deletion
-    assert (await engine.store.load_process(process.id)).state == ProcessState.RUNNING
+    assert (await engine.store.load_process(process.id, system=True)).state == ProcessState.RUNNING
 
 
 @pytest.mark.parametrize("carried", [True, False], ids=["from-process", "from-run-only"])
