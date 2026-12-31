@@ -8,6 +8,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from zebra_agent_web.api.models import WebAuthnCredential
 
@@ -20,6 +21,7 @@ _TEST_MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "zebra_agent_web.middleware.CurrentUserMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.contrib.auth.middleware.LoginRequiredMiddleware",
     "zebra_agent_web.middleware.SetupRedirectMiddleware",
@@ -224,6 +226,83 @@ class TestBeginRegister:
             content_type="application/json",
         )
         assert response.status_code == 200
+
+
+class TestWhoMayRegister:
+    """Once a passkey exists, only for one's own account (#242)."""
+
+    CREDENTIAL = {"id": "x", "rawId": "x", "type": "public-key", "response": {}}
+
+    async def _begin(self, client, username):
+        return await client.post(
+            "/auth/begin-register/", {"username": username}, content_type="application/json"
+        )
+
+    async def _complete(self, client, username, credential_id=b"another-cred"):
+        verified = MagicMock(
+            credential_id=credential_id, credential_public_key=b"pub-key", sign_count=0
+        )
+        views = "zebra_agent_web.api.auth_views."
+        with (
+            patch(views + "verify_registration_response", return_value=verified),
+            patch(views + "parse_registration_credential_json"),
+        ):
+            return await client.post(
+                "/auth/complete-register/",
+                {"username": username, "credential": self.CREDENTIAL},
+                content_type="application/json",
+            )
+
+    async def test_adds_a_further_passkey_to_ones_own_account(
+        self, authenticated_client, test_user, test_credential
+    ):
+        name = test_user.get_username()
+        assert (await self._begin(authenticated_client, name)).status_code == 200
+        response = await self._complete(authenticated_client, name)
+        assert response.status_code == 200
+        assert json.loads(response.content)["created"] is False
+        assert await sync_to_async(test_user.webauthn_credentials.count)() == 2
+
+    @pytest.mark.parametrize("target", ["brand-new", "existing"])
+    async def test_refuses_any_other_name(
+        self, authenticated_client, test_user, test_credential, target
+    ):
+        """Neither step makes a new user or takes over an existing one."""
+        existing = await sync_to_async(User.objects.create_user)(username="existing")
+        assert (await self._begin(authenticated_client, target)).status_code == 403
+        assert (await self._complete(authenticated_client, target)).status_code == 403
+        assert not await User.objects.filter(username="brand-new").aexists()
+        assert await sync_to_async(existing.webauthn_credentials.count)() == 0
+
+    async def test_a_challenge_is_only_good_for_the_name_it_was_issued_for(self, client):
+        """Set-up is open, but the name cannot be swapped between the steps."""
+        assert (await self._begin(client, "me")).status_code == 200
+        assert (await self._complete(client, "someone-else")).status_code == 400
+        assert not await User.objects.aexists()
+
+    async def test_a_sign_in_challenge_cannot_register(self, client):
+        response = await client.post(
+            "/auth/begin-authenticate/", {}, content_type="application/json"
+        )
+        assert response.status_code == 200
+        assert (await self._complete(client, "newuser")).status_code == 400
+        assert not await User.objects.aexists()
+
+    async def test_setup_closes_when_a_passkey_appears_between_the_steps(self, client, test_user):
+        assert (await self._begin(client, "late")).status_code == 200
+        await WebAuthnCredential.objects.acreate(
+            user=test_user, credential_id="first", public_key=b"k", sign_count=0
+        )
+        assert (await self._complete(client, "late")).status_code == 403
+        assert not await User.objects.filter(username="late").aexists()
+
+    async def test_the_owner_can_recover_with_no_passkeys_left(self, client, test_user):
+        """After an RP ID change the same account gets a new passkey, never a second user."""
+        name = test_user.get_username()
+        assert (await self._begin(client, name)).status_code == 200
+        response = await self._complete(client, name)
+        assert response.status_code == 200
+        assert json.loads(response.content)["created"] is False
 
 
 class TestCompleteRegister:

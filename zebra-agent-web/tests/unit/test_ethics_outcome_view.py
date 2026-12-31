@@ -24,7 +24,7 @@ _AGENT_MAIN_LOOP = (
 class _StubMetricsStore:
     """Metrics store with no record for the run — forces the pending fallback path."""
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
     async def get_task_executions(self, run_id):

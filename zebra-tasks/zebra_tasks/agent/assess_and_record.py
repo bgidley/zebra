@@ -7,6 +7,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.followup import continuation_fields, previous_run_id
+from zebra_tasks.agent.user_context import owner_id
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -16,14 +17,6 @@ logger = logging.getLogger(__name__)
 # user-facing "Final Output", so keep it generous; consumers that feed it back
 # to an LLM apply their own, tighter caps.
 MAX_RECORDED_OUTPUT_CHARS = 100_000
-
-
-def _owner_id(properties: dict) -> int | None:
-    """Return the run owner's user id from ``__user_id__``, or None (F153)."""
-    try:
-        return int(properties["__user_id__"])
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 async def _propose_share_after_run(
@@ -274,7 +267,7 @@ Respond with JSON only:
                     model=context.process.properties.get("__llm_model__"),
                     extends_run_id=previous_run_id(context.process.properties),
                     **continuation_fields(context.process.properties),
-                    user_id=_owner_id(context.process.properties),
+                    user_id=await owner_id(context),
                 )
                 await metrics_store.record_run(run)
 
@@ -380,6 +373,7 @@ Respond with JSON only:
                     tokens_used=int(tokens_used),
                     run_id=run_id,
                     model=context.process.properties.get("__llm_model__", ""),
+                    user_id=await owner_id(context),
                 )
                 await memory_store.add_workflow_memory(entry)
                 logger.info(

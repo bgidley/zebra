@@ -231,6 +231,9 @@ class LLMSpendModel(models.Model):
     output_tokens = models.IntegerField(default=0)
     model = models.CharField(max_length=255, blank=True, default="")
     process_id = models.CharField(max_length=255, blank=True, null=True, db_index=True)
+    user_id = models.IntegerField(
+        null=True, blank=True, db_index=True, help_text="The goal's owner (#242); null: nobody's"
+    )
 
     class Meta:
         db_table = "zebra_llm_spend"

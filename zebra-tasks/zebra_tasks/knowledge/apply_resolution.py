@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import process_viewer
+
 logger = logging.getLogger(__name__)
 
 
@@ -73,7 +75,9 @@ class ApplyResolutionAction(TaskAction):
                 return TaskResult.ok(output={"resolution": "kept_existing"})
 
             elif resolution == "use_new":
-                entry = await knowledge_store.get_entry(entry_id)
+                entry = await knowledge_store.get_entry(
+                    entry_id, viewer=await process_viewer(context)
+                )
                 if entry is not None:
                     entry.value = proposed_value
                     entry.confidence = 1.0

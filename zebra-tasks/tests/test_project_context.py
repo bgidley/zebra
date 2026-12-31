@@ -363,7 +363,9 @@ async def test_dream_cycle_knowledge_review_leaves_project_runs_out(garden, look
         __project_store__=garden.store,
     )
     context.process.definition_id = "dream"
-    context.store = MagicMock(list_processes=AsyncMock(return_value=[]))
+    context.store = MagicMock(
+        list_processes=AsyncMock(return_value=[]), process_owner=AsyncMock(return_value=None)
+    )
 
     result = await ReviewKnowledgeAction().run(_task(), context)
 

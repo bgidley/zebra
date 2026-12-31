@@ -8,7 +8,7 @@ from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 from zebra_tasks.agent.project_context import shareable_feedback
-from zebra_tasks.agent.user_context import PROJECT_ID_KEY
+from zebra_tasks.agent.user_context import PROJECT_ID_KEY, process_viewer
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -171,11 +171,14 @@ class UpdateConceptualMemoryAction(TaskAction):
 
         try:
             # Get existing conceptual memory for context
-            existing_context = await memory_store.get_conceptual_context_for_llm()
-            existing_entries = await memory_store.get_conceptual_memories(limit=50)
+            viewer = await process_viewer(context)
+            existing_context = await memory_store.get_conceptual_context_for_llm(viewer=viewer)
+            existing_entries = await memory_store.get_conceptual_memories(limit=50, viewer=viewer)
 
             # Get recent workflow memory for this workflow (for rating + feedback context)
-            wf_memories = await memory_store.get_workflow_memories(workflow_name, limit=5)
+            wf_memories = await memory_store.get_workflow_memories(
+                workflow_name, limit=5, viewer=viewer
+            )
             ratings = [m.rating for m in wf_memories if m.rating is not None]
             avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else None
             use_count = len(wf_memories)
@@ -267,12 +270,14 @@ class UpdateConceptualMemoryAction(TaskAction):
                     anti_patterns=anti_patterns or existing_entry.anti_patterns,
                     last_updated=datetime.now(UTC),
                     tokens=existing_entry.tokens,
+                    user_id=existing_entry.user_id,
                 )
             else:
                 updated_entry = ConceptualMemoryEntry.create(
                     concept=concept_label,
                     recommended_workflows=recommended,
                     anti_patterns=anti_patterns,
+                    user_id=viewer or None,
                 )
 
             await memory_store.save_conceptual_memory(updated_entry)

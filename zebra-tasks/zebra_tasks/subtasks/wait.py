@@ -125,7 +125,8 @@ class WaitForSubworkflowAction(TaskAction):
         if isinstance(process_id, str) and "{{" in process_id:
             process_id = context.resolve_template(process_id)
 
-        process = await context.store.load_process(process_id)
+        # system: a process of another tree is refused below, whoever owns it
+        process = await context.store.load_process(process_id, system=True)
         if process is None:
             return TaskResult.fail(f"Process not found: {process_id}")
         # Only a child's end resumes this task, so an unrelated process can't be waited on.

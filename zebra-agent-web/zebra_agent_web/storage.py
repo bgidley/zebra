@@ -14,6 +14,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone as django_timezone
 from zebra.core.exceptions import SerializationError
 from zebra.core.models import (
@@ -26,11 +27,13 @@ from zebra.core.models import (
     TaskInstance,
     TaskState,
 )
-from zebra.storage.base import StateStore
+from zebra.storage.base import MAX_ANCESTORS, StateStore
+from zebra.storage.viewer import as_viewer
 from zebra_agent.projects import ProjectNotFoundError
 
 from zebra_agent_web.locking import first_for_update
-from zebra_agent_web.middleware import get_current_user_id
+from zebra_agent_web.middleware import _current_user_id_var, get_current_user_id
+from zebra_agent_web.scoping import may_see, resolve_viewer, visible_to
 
 from .api.models import (
     FlowOfExecutionModel,
@@ -64,6 +67,40 @@ def _serialize_json(data: Any, context: str) -> str:
 
 
 logger = logging.getLogger(__name__)
+
+
+def root_user_id(process_id: str) -> int | None:
+    """The user of a process's root process, who owns the whole tree (#370; sync ORM).
+
+    None when the root has no user or the process does not exist.
+    """
+    user_id: int | None = None
+    current: str | None = process_id
+    for _ in range(MAX_ANCESTORS):
+        row = (
+            ProcessInstanceModel.objects.filter(id=current)
+            .values_list("parent_process_id", "user_id")
+            .first()
+        )
+        if row is None:
+            break
+        current, user_id = row
+        if not current:
+            break
+    return user_id
+
+
+def _may_see_process(process_id: str, viewer: int | None) -> bool:
+    return viewer is None or may_see(root_user_id(process_id), viewer)
+
+
+def _visible_tasks(state: TaskState, viewer: int | None) -> QuerySet[TaskInstanceModel]:
+    """Tasks in *state* of the processes *viewer* may see."""
+    tasks = TaskInstanceModel.objects.filter(state=state.value)
+    if viewer is None:
+        return tasks
+    processes = visible_to(ProcessInstanceModel.objects.all(), viewer)
+    return tasks.filter(process_id__in=processes.values("id"))
 
 
 class DjangoStore(StateStore):
@@ -157,7 +194,6 @@ class DjangoStore(StateStore):
         @sync_to_async(thread_sensitive=False)
         def _save():
             props = process.properties or {}
-            user_id = props.get("__user_id__")
             project_id = props.get("__project_id__") or None
             defaults = {
                 "definition_id": process.definition_id,
@@ -172,11 +208,13 @@ class DjangoStore(StateStore):
                 "completed_at": process.completed_at,
                 "project_id": project_id,
             }
-            # Without a user of its own, a new process gets the request's user and keeps it:
-            # a later save by the daemon, or in another user's request, must not change it (#370).
-            if user_id:
-                defaults["user_id"] = user_id
-            on_create = {**defaults, "user_id": user_id or get_current_user_id()}
+            # Whose it is, is decided once, when it is created: a later save by the daemon or
+            # in another user's request must not change it (#370, #242).
+            if process.parent_process_id:
+                owner = root_user_id(process.parent_process_id)
+            else:
+                owner = as_viewer(props.get("__user_id__")) or get_current_user_id()
+            on_create = {**defaults, "user_id": owner}
             if not project_id:
                 ProcessInstanceModel.objects.update_or_create(
                     id=process.id, defaults=defaults, create_defaults=on_create
@@ -196,13 +234,18 @@ class DjangoStore(StateStore):
 
         await _save()
 
-    async def load_process(self, process_id: str) -> ProcessInstance | None:
+    async def load_process(
+        self, process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> ProcessInstance | None:
         """Load a process instance by ID."""
+        viewer = resolve_viewer(viewer, system, "store.load_process")
 
         @sync_to_async(thread_sensitive=False)
         def _load():
             try:
                 model = ProcessInstanceModel.objects.get(id=process_id)
+                if not _may_see_process(model.id, viewer):
+                    return None
                 return self._model_to_process(model)
             except ProcessInstanceModel.DoesNotExist:
                 return None
@@ -210,17 +253,21 @@ class DjangoStore(StateStore):
         return await _load()
 
     async def list_processes(
-        self, definition_id: str | None = None, include_completed: bool = False
+        self,
+        definition_id: str | None = None,
+        include_completed: bool = False,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[ProcessInstance]:
-        """List process instances scoped to the current user."""
+        """List the viewer's process instances."""
+        viewer = resolve_viewer(viewer, system, "store.list_processes")
 
         @sync_to_async(thread_sensitive=False)
         def _list():
             queryset = ProcessInstanceModel.objects.all()
 
-            uid = get_current_user_id()
-            if uid is not None:
-                queryset = queryset.filter(user_id=uid)
+            queryset = visible_to(queryset, viewer)
 
             if definition_id:
                 queryset = queryset.filter(definition_id=definition_id)
@@ -251,28 +298,30 @@ class DjangoStore(StateStore):
 
         return await _delete()
 
-    async def count_processes_by_state(self, state: ProcessState) -> int:
-        """Return the number of processes in a given state, scoped to current user."""
+    async def count_processes_by_state(
+        self, state: ProcessState, *, viewer: int | None = None, system: bool = False
+    ) -> int:
+        """Return the number of processes in a given state."""
+        viewer = resolve_viewer(viewer, system, "store.count_processes_by_state")
 
         @sync_to_async(thread_sensitive=False)
         def _count():
             qs = ProcessInstanceModel.objects.filter(state=state.value)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return qs.count()
 
         return await _count()
 
-    async def get_running_processes(self) -> list[ProcessInstance]:
-        """Get all processes in RUNNING state, scoped to current user."""
+    async def get_running_processes(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[ProcessInstance]:
+        """Get all processes in RUNNING state."""
+        viewer = resolve_viewer(viewer, system, "store.get_running_processes")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = ProcessInstanceModel.objects.filter(state=ProcessState.RUNNING.value)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             qs = qs.order_by("-created_at")
             return [self._model_to_process(m) for m in qs]
 
@@ -282,15 +331,17 @@ class DjangoStore(StateStore):
         self,
         state: ProcessState,
         exclude_children: bool = False,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[ProcessInstance]:
-        """Get processes in a specific state, scoped to current user."""
+        """Get processes in a specific state."""
+        viewer = resolve_viewer(viewer, system, "store.get_processes_by_state")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             qs = ProcessInstanceModel.objects.filter(state=state.value)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             if exclude_children:
                 qs = qs.filter(parent_process_id__isnull=True)
             qs = qs.order_by("created_at")
@@ -298,19 +349,36 @@ class DjangoStore(StateStore):
 
         return await _get()
 
-    async def list_child_processes(self, parent_process_id: str) -> list[ProcessInstance]:
+    async def list_child_processes(
+        self, parent_process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[ProcessInstance]:
         """Get the direct subflows of a process.
 
-        Not user-scoped: children are often not stamped with a user, so callers
-        check access on the root process instead.
+        Children belong to whoever owns the parent, whatever user they carry.
         """
+        viewer = resolve_viewer(viewer, system, "store.list_child_processes")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
+            if not _may_see_process(parent_process_id, viewer):
+                return []
             qs = ProcessInstanceModel.objects.filter(parent_process_id=parent_process_id)
             return [self._model_to_process(m) for m in qs.order_by("created_at")]
 
         return await _get()
+
+    async def process_owner(self, process: ProcessInstance) -> int | None:
+        """The user of the process's root process (the stored column, not the property)."""
+        return await sync_to_async(root_user_id, thread_sensitive=False)(process.id)
+
+    @asynccontextmanager
+    async def acting_for(self, process: ProcessInstance) -> AsyncIterator[None]:
+        """Make the process's owner the current user, whoever's request this is (#381)."""
+        token = _current_user_id_var.set(await self.process_owner(process))
+        try:
+            yield
+        finally:
+            _current_user_id_var.reset(token)
 
     def _model_to_process(self, model: ProcessInstanceModel) -> ProcessInstance:
         """Convert Django model to ProcessInstance."""
@@ -369,24 +437,34 @@ class DjangoStore(StateStore):
 
         await _save()
 
-    async def load_task(self, task_id: str) -> TaskInstance | None:
+    async def load_task(
+        self, task_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> TaskInstance | None:
         """Load a task instance by ID."""
+        viewer = resolve_viewer(viewer, system, "store.load_task")
 
         @sync_to_async(thread_sensitive=False)
         def _load():
             try:
                 model = TaskInstanceModel.objects.get(id=task_id)
+                if not _may_see_process(model.process_id, viewer):
+                    return None
                 return self._model_to_task(model)
             except TaskInstanceModel.DoesNotExist:
                 return None
 
         return await _load()
 
-    async def load_tasks_for_process(self, process_id: str) -> list[TaskInstance]:
+    async def load_tasks_for_process(
+        self, process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskInstance]:
         """Load all task instances for a process."""
+        viewer = resolve_viewer(viewer, system, "store.load_tasks_for_process")
 
         @sync_to_async(thread_sensitive=False)
         def _load():
+            if not _may_see_process(process_id, viewer):
+                return []
             models = TaskInstanceModel.objects.filter(process_id=process_id).order_by("created_at")
             return [self._model_to_task(m) for m in models]
 
@@ -402,27 +480,28 @@ class DjangoStore(StateStore):
 
         return await _delete()
 
-    async def get_ready_tasks(self) -> list[TaskInstance]:
-        """Get all tasks in READY state across all processes, whoever they belong to.
-
-        The daemon needs them all; web views check each with ``api.ownership`` (#370).
-        """
+    async def get_ready_tasks(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskInstance]:
+        """Get all tasks in READY state across all processes."""
+        viewer = resolve_viewer(viewer, system, "store.get_ready_tasks")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
-            queryset = TaskInstanceModel.objects.filter(state=TaskState.READY.value).order_by(
-                "created_at"
-            )
+            queryset = _visible_tasks(TaskState.READY, viewer).order_by("created_at")
             return [self._model_to_task(m) for m in queryset]
 
         return await _get()
 
-    async def get_running_tasks(self, process_id: str | None = None) -> list[TaskInstance]:
+    async def get_running_tasks(
+        self, process_id: str | None = None, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskInstance]:
         """Get all tasks in RUNNING state."""
+        viewer = resolve_viewer(viewer, system, "store.get_running_tasks")
 
         @sync_to_async(thread_sensitive=False)
         def _get():
-            queryset = TaskInstanceModel.objects.filter(state=TaskState.RUNNING.value)
+            queryset = _visible_tasks(TaskState.RUNNING, viewer)
             if process_id:
                 queryset = queryset.filter(process_id=process_id)
             queryset = queryset.order_by("created_at")
@@ -470,24 +549,34 @@ class DjangoStore(StateStore):
 
         await _save()
 
-    async def load_foe(self, foe_id: str) -> FlowOfExecution | None:
+    async def load_foe(
+        self, foe_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> FlowOfExecution | None:
         """Load a flow of execution by ID."""
+        viewer = resolve_viewer(viewer, system, "store.load_foe")
 
         @sync_to_async(thread_sensitive=False)
         def _load():
             try:
                 model = FlowOfExecutionModel.objects.get(id=foe_id)
+                if not _may_see_process(model.process_id, viewer):
+                    return None
                 return self._model_to_foe(model)
             except FlowOfExecutionModel.DoesNotExist:
                 return None
 
         return await _load()
 
-    async def load_foes_for_process(self, process_id: str) -> list[FlowOfExecution]:
+    async def load_foes_for_process(
+        self, process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[FlowOfExecution]:
         """Load all FOEs for a process."""
+        viewer = resolve_viewer(viewer, system, "store.load_foes_for_process")
 
         @sync_to_async(thread_sensitive=False)
         def _load():
+            if not _may_see_process(process_id, viewer):
+                return []
             models = FlowOfExecutionModel.objects.filter(process_id=process_id).order_by(
                 "created_at"
             )
@@ -539,14 +628,19 @@ class DjangoStore(StateStore):
 
         await _save()
 
-    async def load_process_events(self, process_ids: list[str]) -> list[ProcessEvent]:
-        """Load the journal events of *process_ids*, oldest first (not user-scoped)."""
+    async def load_process_events(
+        self, process_ids: list[str], *, viewer: int | None = None, system: bool = False
+    ) -> list[ProcessEvent]:
+        """Load the journal events of *process_ids*, oldest first."""
+        viewer = resolve_viewer(viewer, system, "store.load_process_events")
         if not process_ids:
             return []
 
         @sync_to_async(thread_sensitive=False)
         def _load():
-            qs = ProcessEventModel.objects.filter(process_id__in=list(process_ids))
+            qs = ProcessEventModel.objects.filter(
+                process_id__in=[p for p in process_ids if _may_see_process(p, viewer)]
+            )
             return [
                 ProcessEvent(
                     id=m.id,

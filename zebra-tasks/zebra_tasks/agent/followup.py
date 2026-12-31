@@ -110,7 +110,9 @@ def build_previous_run_context(
     return ctx
 
 
-async def load_previous_run_context(metrics_store: Any, run_id: str | None) -> dict | None:
+async def load_previous_run_context(
+    metrics_store: Any, run_id: str | None, viewer: int | None = None
+) -> dict | None:
     """Load a finished run and build its enriched ``previous_run_context`` (F134).
 
     Works for successful and failed runs alike — anything with a metrics
@@ -118,8 +120,9 @@ async def load_previous_run_context(metrics_store: Any, run_id: str | None) -> d
     best-effort: store errors degrade to the F116 basic context.
 
     Args:
-        metrics_store: A MetricsStore (scoped to the current user by the caller).
+        metrics_store: A MetricsStore.
         run_id: The run to continue / follow up on.
+        viewer: The user continuing it; the request's user when omitted.
 
     Returns:
         The context dict, or None if the run is unknown or still in progress.
@@ -127,17 +130,17 @@ async def load_previous_run_context(metrics_store: Any, run_id: str | None) -> d
     run_id = (run_id or "").strip()
     if not run_id or metrics_store is None:
         return None
-    run = await metrics_store.get_run(run_id)
+    run = await metrics_store.get_run(run_id, viewer=viewer)
     if run is None or run.completed_at is None:
         return None
     task_executions: list[Any] = []
     chain: list[Any] = []
     try:
-        task_executions = await metrics_store.get_task_executions(run_id)
+        task_executions = await metrics_store.get_task_executions(run_id, viewer=viewer)
     except Exception:
         logger.warning("Could not load task executions for run %s", run_id, exc_info=True)
     try:
-        chain = (await metrics_store.get_run_chain(run_id))[:-1]
+        chain = (await metrics_store.get_run_chain(run_id, viewer=viewer))[:-1]
     except Exception:
         logger.warning("Could not load continuation chain for run %s", run_id, exc_info=True)
     return build_previous_run_context(run, task_executions, chain)

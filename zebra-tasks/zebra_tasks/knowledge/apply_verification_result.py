@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import process_viewer
+
 logger = logging.getLogger(__name__)
 
 
@@ -68,8 +70,9 @@ class ApplyVerificationResultAction(TaskAction):
 
         try:
             now = datetime.now(UTC)
+            viewer = await process_viewer(context)
             for entry_dict in entries_list:
-                entry = await knowledge_store.get_entry(entry_dict["id"])
+                entry = await knowledge_store.get_entry(entry_dict["id"], viewer=viewer)
                 if entry is not None and not entry.is_deleted:
                     entry.last_verified = now
                     entry.confidence = 1.0

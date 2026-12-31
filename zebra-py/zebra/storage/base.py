@@ -4,9 +4,11 @@ This module defines the StateStore interface that all storage implementations
 must follow. Corresponds to Java IStateFactory.
 """
 
+import functools
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from zebra.core.models import (
     FlowOfExecution,
@@ -16,6 +18,33 @@ from zebra.core.models import (
     ProcessState,
     TaskInstance,
 )
+from zebra.storage.viewer import UNOWNED, as_viewer, check_viewer
+
+#: Parents followed to find a process's owner; workflows never nest this deep.
+MAX_ANCESTORS = 50
+
+
+def scoped_read(read: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """Give a single-user store's read the ``viewer`` / ``system`` arguments (#242).
+
+    These stores have no accounts, so a read that names nobody returns everything; a read
+    for a viewer keeps only the rows of processes that viewer owns.
+    """
+
+    @functools.wraps(read)
+    async def wrapper(
+        self: "StateStore", *args: Any, viewer: int | None = None, system: bool = False, **kw: Any
+    ) -> Any:
+        if viewer is not None:
+            check_viewer(viewer, system, what=read.__name__)
+        result = await read(self, *args, **kw)
+        if viewer is None or result is None:
+            return result
+        if not isinstance(result, list):
+            return result if await self._owned_by(result, viewer) else None
+        return [row for row in result if await self._owned_by(row, viewer)]
+
+    return wrapper
 
 
 class StateStore(ABC):
@@ -25,6 +54,10 @@ class StateStore(ABC):
     workflow state, as well as locking mechanisms for concurrent access.
 
     Corresponds to Java IStateFactory interface.
+
+    Reads of processes, tasks, flows and events take the user they are for (``viewer``) or
+    ``system=True`` (#242). A store holding several users' rows raises
+    ``ViewerRequiredError`` when neither is given. Definitions are shared by every user.
     """
 
     # =========================================================================
@@ -61,13 +94,20 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def load_process(self, process_id: str) -> ProcessInstance | None:
+    async def load_process(
+        self, process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> ProcessInstance | None:
         """Load a process instance by ID. Returns None if not found."""
         pass
 
     @abstractmethod
     async def list_processes(
-        self, definition_id: str | None = None, include_completed: bool = False
+        self,
+        definition_id: str | None = None,
+        include_completed: bool = False,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[ProcessInstance]:
         """List process instances, optionally filtered by definition and completion status."""
         pass
@@ -78,7 +118,9 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def get_running_processes(self) -> list[ProcessInstance]:
+    async def get_running_processes(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[ProcessInstance]:
         """Get all processes that are in RUNNING state (excluding PAUSED)."""
         pass
 
@@ -86,6 +128,9 @@ class StateStore(ABC):
         self,
         state: ProcessState,
         exclude_children: bool = False,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[ProcessInstance]:
         """Get processes in a specific state, ordered by created_at ascending.
 
@@ -102,23 +147,60 @@ class StateStore(ABC):
         """
         from zebra.core.models import ProcessState as PS
 
-        processes = await self.list_processes(include_completed=(state in (PS.COMPLETE, PS.FAILED)))
+        processes = await self.list_processes(
+            include_completed=(state in (PS.COMPLETE, PS.FAILED)), viewer=viewer, system=system
+        )
         results = [p for p in processes if p.state == state]
         if exclude_children:
             results = [p for p in results if p.parent_process_id is None]
         results.sort(key=lambda p: p.created_at)
         return results
 
-    async def list_child_processes(self, parent_process_id: str) -> list[ProcessInstance]:
+    async def list_child_processes(
+        self, parent_process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[ProcessInstance]:
         """Get the direct subflows of a process (any state), oldest first.
 
         The default implementation scans ``list_processes``. Backends should
         override for efficiency.
         """
-        processes = await self.list_processes(include_completed=True)
+        processes = await self.list_processes(include_completed=True, viewer=viewer, system=system)
         children = [p for p in processes if p.parent_process_id == parent_process_id]
         children.sort(key=lambda p: p.created_at)
         return children
+
+    async def process_owner(self, process: ProcessInstance) -> int | None:
+        """The user *process* belongs to: its root process's, so subflows follow their goal.
+
+        None when the root has no user. A system read that returns only an id (#242, #370).
+        """
+        root = process
+        for _ in range(MAX_ANCESTORS):
+            parent_id = root.parent_process_id
+            parent = await self.load_process(parent_id, system=True) if parent_id else None
+            if parent is None:
+                break
+            root = parent
+        return as_viewer((root.properties or {}).get("__user_id__")) or None
+
+    @asynccontextmanager
+    async def acting_for(self, process: ProcessInstance) -> AsyncIterator[None]:
+        """The engine runs *process*'s actions inside this (#381).
+
+        A store with a "current user" makes it the process's owner meanwhile: a goal may be
+        running inside the request of someone else, who approved one of its steps.
+        """
+        yield
+
+    async def _owned_by(self, row: Any, viewer: int) -> bool:
+        """Whether *viewer* owns the process a row belongs to (``scoped_read``)."""
+        process = (
+            row
+            if isinstance(row, ProcessInstance)
+            else await self.load_process(row.process_id, system=True)
+        )
+        owner = await self.process_owner(process) if process is not None else None
+        return (owner or UNOWNED) == viewer
 
     # =========================================================================
     # Task Instance Operations
@@ -130,12 +212,16 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def load_task(self, task_id: str) -> TaskInstance | None:
+    async def load_task(
+        self, task_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> TaskInstance | None:
         """Load a task instance by ID. Returns None if not found."""
         pass
 
     @abstractmethod
-    async def load_tasks_for_process(self, process_id: str) -> list[TaskInstance]:
+    async def load_tasks_for_process(
+        self, process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskInstance]:
         """Load all task instances for a process."""
         pass
 
@@ -145,11 +231,15 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def get_running_tasks(self, process_id: str | None = None) -> list[TaskInstance]:
+    async def get_running_tasks(
+        self, process_id: str | None = None, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskInstance]:
         """Get all tasks in RUNNING state, optionally filtered by process_id."""
         pass
 
-    async def get_ready_tasks(self) -> list[TaskInstance]:
+    async def get_ready_tasks(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskInstance]:
         """Get all tasks in READY state across all processes.
 
         The default implementation iterates all non-terminal processes and
@@ -158,9 +248,9 @@ class StateStore(ABC):
         from zebra.core.models import TaskState as TS
 
         results: list[TaskInstance] = []
-        processes = await self.list_processes(include_completed=False)
+        processes = await self.list_processes(include_completed=False, viewer=viewer, system=system)
         for proc in processes:
-            tasks = await self.load_tasks_for_process(proc.id)
+            tasks = await self.load_tasks_for_process(proc.id, viewer=viewer, system=system)
             results.extend(t for t in tasks if t.state == TS.READY)
         results.sort(key=lambda t: t.created_at)
         return results
@@ -175,12 +265,16 @@ class StateStore(ABC):
         pass
 
     @abstractmethod
-    async def load_foe(self, foe_id: str) -> FlowOfExecution | None:
+    async def load_foe(
+        self, foe_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> FlowOfExecution | None:
         """Load a flow of execution by ID. Returns None if not found."""
         pass
 
     @abstractmethod
-    async def load_foes_for_process(self, process_id: str) -> list[FlowOfExecution]:
+    async def load_foes_for_process(
+        self, process_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[FlowOfExecution]:
         """Load all FOEs for a process."""
         pass
 
@@ -200,7 +294,9 @@ class StateStore(ABC):
         runs workflows, it just has no step history to show.
         """
 
-    async def load_process_events(self, process_ids: list[str]) -> list[ProcessEvent]:
+    async def load_process_events(
+        self, process_ids: list[str], *, viewer: int | None = None, system: bool = False
+    ) -> list[ProcessEvent]:
         """Load the journal events of *process_ids*, ordered by timestamp.
 
         The default implementation returns no events.

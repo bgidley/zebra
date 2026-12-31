@@ -11,6 +11,8 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from zebra.storage.viewer import owned_by
+
 from zebra_agent.storage.interfaces import (
     SEARCH_RUNS_DEFAULT_LIMIT,
     SEARCH_RUNS_MAX_LIMIT,
@@ -34,8 +36,8 @@ class InMemoryMetricsStore(MetricsStore):
         self._runs: dict[str, WorkflowRun] = {}
         self._tasks: dict[str, list[TaskExecution]] = {}  # run_id -> list of tasks
         self._gym_scores: list[GymScore] = []
-        # LLM spend ledger (#206): (at, cost, input_tokens, output_tokens, process_id)
-        self._spend: list[tuple[datetime, float, int, int, str | None]] = []
+        # LLM spend ledger (#206): (at, cost, input_tokens, output_tokens, process_id, user_id)
+        self._spend: list[tuple[datetime, float, int, int, str | None, int | None]] = []
         self._initialized = False
 
     async def initialize(self) -> None:
@@ -52,6 +54,9 @@ class InMemoryMetricsStore(MetricsStore):
         if not self._initialized:
             await self.initialize()
 
+    def _visible(self, viewer: int | None) -> list[WorkflowRun]:
+        return [r for r in self._runs.values() if owned_by(r.user_id, viewer)]
+
     # =========================================================================
     # Workflow Run Operations
     # =========================================================================
@@ -61,29 +66,36 @@ class InMemoryMetricsStore(MetricsStore):
         await self._ensure_initialized()
         self._runs[run.id] = run
 
-    async def update_rating(self, run_id: str, rating: int) -> None:
+    async def update_rating(
+        self, run_id: str, rating: int, *, viewer: int | None = None, system: bool = False
+    ) -> None:
         """Update the user rating for a run (1-5)."""
         if not 1 <= rating <= 5:
             raise ValueError("Rating must be between 1 and 5")
 
         await self._ensure_initialized()
-        if run_id in self._runs:
-            run = self._runs[run_id]
+        run = self._runs.get(run_id)
+        if run is not None and owned_by(run.user_id, viewer):
             self._runs[run_id] = dataclasses.replace(run, user_rating=rating)
 
-    async def get_run(self, run_id: str) -> WorkflowRun | None:
+    async def get_run(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowRun | None:
         """Get a specific run by ID."""
         await self._ensure_initialized()
-        return self._runs.get(run_id)
+        run = self._runs.get(run_id)
+        return run if run is not None and owned_by(run.user_id, viewer) else None
 
-    async def get_stats(self, workflow_name: str) -> WorkflowStats:
+    async def get_stats(
+        self, workflow_name: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowStats:
         """Get aggregated stats for a workflow."""
         # Import here to avoid circular import
         from zebra_agent.metrics import WorkflowStats
 
         await self._ensure_initialized()
 
-        runs = [r for r in self._runs.values() if r.workflow_name == workflow_name]
+        runs = [r for r in self._visible(viewer) if r.workflow_name == workflow_name]
 
         if not runs:
             return WorkflowStats(workflow_name=workflow_name)
@@ -108,43 +120,56 @@ class InMemoryMetricsStore(MetricsStore):
             continued_runs=continued_runs,
         )
 
-    async def get_all_stats(self) -> list[WorkflowStats]:
+    async def get_all_stats(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowStats]:
         """Get stats for all workflows, ordered by total runs descending."""
         await self._ensure_initialized()
 
         # Get unique workflow names
-        workflow_names = set(r.workflow_name for r in self._runs.values())
+        workflow_names = {r.workflow_name for r in self._visible(viewer)}
 
         # Get stats for each
         stats = []
         for name in workflow_names:
-            stats.append(await self.get_stats(name))
+            stats.append(await self.get_stats(name, viewer=viewer, system=system))
 
         # Sort by total_runs descending
         stats.sort(key=lambda s: s.total_runs, reverse=True)
         return stats
 
-    async def get_recent_runs(self, limit: int = 10) -> list[WorkflowRun]:
+    async def get_recent_runs(
+        self, limit: int = 10, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get the most recent workflow runs."""
         await self._ensure_initialized()
 
-        runs = list(self._runs.values())
+        runs = self._visible(viewer)
         runs.sort(key=lambda r: r.started_at, reverse=True)
         return runs[:limit]
 
-    async def get_runs_since(self, cutoff: datetime, limit: int = 500) -> list[WorkflowRun]:
+    async def get_runs_since(
+        self, cutoff: datetime, limit: int = 500, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get all workflow runs since the cutoff datetime, newest first."""
         await self._ensure_initialized()
 
-        runs = [r for r in self._runs.values() if r.started_at >= cutoff]
+        runs = [r for r in self._visible(viewer) if r.started_at >= cutoff]
         runs.sort(key=lambda r: r.started_at, reverse=True)
         return runs[:limit]
 
-    async def get_runs_for_workflow(self, workflow_name: str, limit: int = 10) -> list[WorkflowRun]:
+    async def get_runs_for_workflow(
+        self,
+        workflow_name: str,
+        limit: int = 10,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
+    ) -> list[WorkflowRun]:
         """Get recent runs for a specific workflow."""
         await self._ensure_initialized()
 
-        runs = [r for r in self._runs.values() if r.workflow_name == workflow_name]
+        runs = [r for r in self._visible(viewer) if r.workflow_name == workflow_name]
         runs.sort(key=lambda r: r.started_at, reverse=True)
         return runs[:limit]
 
@@ -156,18 +181,17 @@ class InMemoryMetricsStore(MetricsStore):
         workflow_name: str | None = None,
         success: bool | None = None,
         limit: int = SEARCH_RUNS_DEFAULT_LIMIT,
-        user_id: int | None = None,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[WorkflowRun]:
-        """Search runs with optional filters, newest first (F138).
-
-        ``user_id`` is ignored: in-memory runs carry no owner (single-user CLI).
-        """
+        """Search runs with optional filters, newest first (F138)."""
         await self._ensure_initialized()
 
         keywords = search_keywords(text) if text else None
         runs = [
             r
-            for r in self._runs.values()
+            for r in self._visible(viewer)
             if (since is None or r.started_at >= since)
             and (until is None or r.started_at < until)
             and (keywords is None or any(k in (r.goal or "").lower() for k in keywords))
@@ -177,10 +201,12 @@ class InMemoryMetricsStore(MetricsStore):
         runs.sort(key=lambda r: r.started_at, reverse=True)
         return runs[: max(0, min(limit, SEARCH_RUNS_MAX_LIMIT))]
 
-    async def get_total_cost_since(self, since: datetime) -> float:
+    async def get_total_cost_since(
+        self, since: datetime, *, viewer: int | None = None, system: bool = False
+    ) -> float:
         """Return the total USD LLM spend since *since* (the spend ledger, #206)."""
         await self._ensure_initialized()
-        return sum(entry[1] for entry in self._spend if entry[0] >= since)
+        return sum(e[1] for e in self._spend if e[0] >= since and owned_by(e[5], viewer))
 
     async def record_llm_spend(
         self,
@@ -191,16 +217,26 @@ class InMemoryMetricsStore(MetricsStore):
         model: str = "",
         process_id: str | None = None,
         at: datetime | None = None,
+        user_id: int | None = None,
     ) -> None:
         await self._ensure_initialized()
         self._spend.append(
-            (at or datetime.now(UTC), float(cost or 0.0), input_tokens, output_tokens, process_id)
+            (
+                at or datetime.now(UTC),
+                float(cost or 0.0),
+                input_tokens,
+                output_tokens,
+                process_id,
+                user_id,
+            )
         )
 
-    async def get_spend_for_processes(self, process_ids: list[str]) -> tuple[float, int, int]:
+    async def get_spend_for_processes(
+        self, process_ids: list[str], *, viewer: int | None = None, system: bool = False
+    ) -> tuple[float, int, int]:
         await self._ensure_initialized()
         wanted = set(process_ids)
-        rows = [e for e in self._spend if e[4] in wanted]
+        rows = [e for e in self._spend if e[4] in wanted and owned_by(e[5], viewer)]
         return (sum(e[1] for e in rows), sum(e[2] for e in rows), sum(e[3] for e in rows))
 
     async def update_run_totals(
@@ -244,10 +280,15 @@ class InMemoryMetricsStore(MetricsStore):
         for execution in executions:
             await self.record_task_execution(execution)
 
-    async def get_task_executions(self, run_id: str) -> list[TaskExecution]:
+    async def get_task_executions(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskExecution]:
         """Get all task executions for a workflow run, ordered by execution_order."""
         await self._ensure_initialized()
 
+        run = self._runs.get(run_id)
+        if not owned_by(run.user_id if run is not None else None, viewer):
+            return []
         tasks = self._tasks.get(run_id, [])
         return sorted(tasks, key=lambda t: t.execution_order)
 

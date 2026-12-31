@@ -164,7 +164,7 @@ async def _waiting(wf) -> list[str]:
 
 
 async def _state(wf, process_id: str) -> ProcessState:
-    return (await wf.store.load_process(process_id)).state
+    return (await wf.store.load_process(process_id, system=True)).state
 
 
 def _form(*task_ids: str, **fields) -> dict:
@@ -186,7 +186,7 @@ async def test_one_answer_reaches_every_task(authenticated_async_client, wf):
 
     assert (response.status_code, response["Location"]) == (302, "/tasks/?answering=2")
     for pid, what in ((a, "disk full"), (b, "no network")):
-        process = await wf.store.load_process(pid)
+        process = await wf.store.load_process(pid, system=True)
         assert process.state == ProcessState.COMPLETE
         # The task's own read-only text is stored with the answer, as its single form does
         assert process.properties["__task_output_ask"] == {
@@ -211,7 +211,8 @@ async def test_same_output_as_the_single_form(authenticated_async_client, wf):
     await _settle()
 
     single, bulk = [
-        (await wf.store.load_process(p)).properties["__task_output_ask"] for p in (a, b)
+        (await wf.store.load_process(p, system=True)).properties["__task_output_ask"]
+        for p in (a, b)
     ]
     assert single == bulk
 
@@ -443,7 +444,7 @@ async def test_clear_stops_the_parent_goal(authenticated_async_client, wf):
     await wf.store.save_definition(parent)
     root = await wf.create_process(parent, properties={"goal": "news"})
     await wf.start_process(root.id)
-    [child] = await wf.store.list_child_processes(root.id)
+    [child] = await wf.store.list_child_processes(root.id, system=True)
     [task] = await _waiting(wf)
 
     await authenticated_async_client.post(CLEAR, _form(task))

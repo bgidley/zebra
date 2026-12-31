@@ -87,7 +87,8 @@ async def is_project_run(extras: dict[str, Any], run_id: str) -> bool:
     if projects is None:
         return False
     try:
-        run = await extras["__metrics_store__"].get_run(run_id)
+        # system: only whose run it is, to ask that user's projects; nothing is returned.
+        run = await extras["__metrics_store__"].get_run(run_id, system=True)
         if run is None:
             logger.info("Run %s has no record: treated as a project run", run_id)
             return True

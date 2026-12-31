@@ -488,7 +488,7 @@ class RunGoldenGymAction(TaskAction):
     ) -> None:
         """Fail a child whose start raised, so the suspend can still resume."""
         logger.warning("Golden gym run %s did not start cleanly: %s", process_id, error)
-        process = await context.store.load_process(process_id)
+        process = await context.store.load_process(process_id, system=True)
         if process is not None and process.state not in (
             ProcessState.COMPLETE,
             ProcessState.FAILED,

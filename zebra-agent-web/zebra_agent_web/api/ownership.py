@@ -11,7 +11,8 @@ The one ownership rule for the web layer:
 
 The lookups return None both for an unknown id and for one the viewer may not see, so a
 view has one branch and one 404. The engine and daemon do not use this: they call the
-store directly and see everything.
+store directly and see everything. The stores apply the same rule to every read
+(``scoping``, #242); this adds ``owner_only`` and 404s.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from asgiref.sync import sync_to_async
 from django.db.models import Q
 from zebra.core.models import ProcessDefinition, ProcessInstance, TaskDefinition, TaskInstance
 from zebra.storage.base import StateStore
@@ -42,22 +42,6 @@ class VisibleTask:
     task_def: TaskDefinition | None
 
 
-@sync_to_async(thread_sensitive=False)
-def _stored_user_id(process_id: str) -> int | None:
-    from zebra_agent_web.api.models import ProcessInstanceModel
-
-    return (
-        ProcessInstanceModel.objects.filter(id=process_id).values_list("user_id", flat=True).first()
-    )
-
-
-def _user_id(value: Any) -> int | None:
-    try:
-        return int(value) or None
-    except (TypeError, ValueError):
-        return None
-
-
 class Viewer:
     """What one user may see in *store*. Make one per request: it caches lookups."""
 
@@ -67,7 +51,7 @@ class Viewer:
         self.is_owner = is_owner
         self._processes: dict[str, ProcessInstance | None] = {}
         self._definitions: dict[str, ProcessDefinition | None] = {}
-        self._root_users: dict[str, int | None] = {}
+        self._owners: dict[str, int | None] = {}
 
     # --- the rule ---------------------------------------------------------------------
 
@@ -77,20 +61,9 @@ class Viewer:
 
     async def owns(self, process: ProcessInstance) -> bool:
         """Whether *process* belongs to the viewer, decided by its root process."""
-        root, seen = process, {process.id}
-        while root.parent_process_id and root.parent_process_id not in seen:
-            seen.add(root.parent_process_id)
-            parent = await self.load_process(root.parent_process_id)
-            if parent is None:
-                break
-            root = parent
-        if root.id not in self._root_users:
-            # Rows from before __user_id__ was stamped have only the column.
-            user_id = _user_id((root.properties or {}).get("__user_id__"))
-            self._root_users[root.id] = (
-                user_id if user_id is not None else await _stored_user_id(root.id)
-            )
-        return self.owns_user_id(self._root_users[root.id])
+        if process.id not in self._owners:
+            self._owners[process.id] = await self._store.process_owner(process)
+        return self.owns_user_id(self._owners[process.id])
 
     async def may_open_task(
         self, process: ProcessInstance, task_def: TaskDefinition | None
@@ -113,7 +86,8 @@ class Viewer:
 
     async def task(self, task_id: str) -> VisibleTask | None:
         """The task, if the viewer may open it."""
-        task = await self._store.load_task(task_id)
+        # system: checked below, where an ``owner_only`` task may also open for the owner
+        task = await self._store.load_task(task_id, system=True)
         process = await self.load_process(task.process_id) if task is not None else None
         if process is None:
             return None
@@ -124,19 +98,17 @@ class Viewer:
         return VisibleTask(task, process, definition, task_def)
 
     async def run(self, metrics: Any, run_id: str) -> Any | None:
-        """The run record, if it is the viewer's.
-
-        ``get_run`` hides other users' runs but not those with no user.
-        """
-        run = await metrics.get_run(run_id)
-        if run is None or not self.owns_user_id(getattr(run, "user_id", None)):
+        """The run record, if it is the viewer's (the store's own rule, #242)."""
+        if self.user_id is None:
             return None
-        return run
+        return await metrics.get_run(run_id, viewer=self.user_id)
 
     async def run_root(self, run_id: str) -> ProcessInstance | None:
         """The top-level process of a run, if it is the viewer's."""
         from zebra_agent_web.api.run_trace import find_run_root
 
+        if self.user_id is None:
+            return None
         root = await find_run_root(self._store, run_id)
         return root if root is not None and await self.owns(root) else None
 
@@ -151,9 +123,9 @@ class Viewer:
     # --- cached, unchecked store reads ----------------------------------------------------
 
     async def load_process(self, process_id: str) -> ProcessInstance | None:
-        """The process, whoever it belongs to."""
+        """The process, whoever it belongs to: ``owns`` decides (so a system read)."""
         if process_id not in self._processes:
-            self._processes[process_id] = await self._store.load_process(process_id)
+            self._processes[process_id] = await self._store.load_process(process_id, system=True)
         return self._processes[process_id]
 
     async def load_definition(self, definition_id: str) -> ProcessDefinition | None:

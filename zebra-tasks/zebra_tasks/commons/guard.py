@@ -113,7 +113,7 @@ async def completed_steps(context: Any) -> dict[str, ProcessEvent]:
     Fails closed: an unreadable journal yields nothing.
     """
     try:
-        events = await context.store.load_process_events([context.process.id])
+        events = await context.store.load_process_events([context.process.id], system=True)
     except Exception as e:  # noqa: BLE001
         logger.warning("Cannot read the step journal of %s: %s", context.process.id, e)
         return {}

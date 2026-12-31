@@ -55,7 +55,7 @@ class TestAgentLoopIntegration:
         assert result.created_new_workflow is False
 
         # Verify metrics recorded in Django
-        runs = await django_stores.metrics.get_recent_runs(limit=5)
+        runs = await django_stores.metrics.get_recent_runs(limit=5, system=True)
         assert len(runs) >= 1, "Expected at least one workflow run recorded"
 
         # Find our run
@@ -66,7 +66,7 @@ class TestAgentLoopIntegration:
         assert "capital" in our_run.goal.lower()
 
         # Verify memory entry in Django
-        entries = await django_stores.memory.get_recent_workflow_memories(limit=5)
+        entries = await django_stores.memory.get_recent_workflow_memories(limit=5, system=True)
         assert len(entries) >= 1, "Expected at least one memory entry"
 
         # Find our entry (most recent should be ours)
@@ -102,7 +102,7 @@ class TestAgentLoopIntegration:
         assert result.run_id == custom_run_id
 
         # Verify run recorded with custom ID
-        run = await django_stores.metrics.get_run(custom_run_id)
+        run = await django_stores.metrics.get_run(custom_run_id, system=True)
         assert run is not None, f"Run with ID {custom_run_id} not found"
         assert run.id == custom_run_id
         assert run.goal == goal
@@ -118,7 +118,7 @@ class TestAgentLoopIntegration:
         assert result.tokens_used >= 0
 
         # Verify in database
-        run = await django_stores.metrics.get_run(result.run_id)
+        run = await django_stores.metrics.get_run(result.run_id, system=True)
         assert run is not None
         assert run.tokens_used >= 0
 
@@ -126,7 +126,9 @@ class TestAgentLoopIntegration:
         """Test that multiple goals build up memory entries."""
         # Use a large limit to ensure we count all entries, not just the most recent 20
         large_limit = 10000
-        initial_entries = await django_stores.memory.get_recent_workflow_memories(limit=large_limit)
+        initial_entries = await django_stores.memory.get_recent_workflow_memories(
+            limit=large_limit, system=True
+        )
         initial_count = len(initial_entries)
 
         goals = [
@@ -140,7 +142,9 @@ class TestAgentLoopIntegration:
             assert result.success, f"Failed on goal '{goal}': {result.error}"
 
         # Verify memory has accumulated
-        final_entries = await django_stores.memory.get_recent_workflow_memories(limit=large_limit)
+        final_entries = await django_stores.memory.get_recent_workflow_memories(
+            limit=large_limit, system=True
+        )
         final_count = len(final_entries)
 
         assert final_count >= initial_count + 3, (
@@ -236,7 +240,7 @@ class TestAgentLoopWorkflowCreation:
             print(f"Used existing workflow: {result.workflow_name}")
 
         # Either way, metrics should be recorded
-        run = await django_stores.metrics.get_run(result.run_id)
+        run = await django_stores.metrics.get_run(result.run_id, system=True)
         assert run is not None
         assert run.success is True
 
@@ -257,7 +261,7 @@ class TestAgentLoopEdgeCases:
 
         # May succeed or fail depending on LLM behavior
         # Either way, a run should be recorded
-        runs = await django_stores.metrics.get_recent_runs(limit=1)
+        runs = await django_stores.metrics.get_recent_runs(limit=1, system=True)
         assert len(runs) >= 1
 
     async def test_process_very_long_goal(self, agent_loop, django_stores):
@@ -281,6 +285,6 @@ class TestAgentLoopEdgeCases:
         assert result.output is not None
 
         # Verify goal stored correctly in database
-        run = await django_stores.metrics.get_run(result.run_id)
+        run = await django_stores.metrics.get_run(result.run_id, system=True)
         assert run is not None
         assert "E=mc" in run.goal

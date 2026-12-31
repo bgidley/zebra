@@ -214,7 +214,7 @@ async def submit(request):
             request, wf_engine, process, errors=errors, values=kept, status=400
         )
     if request.headers.get("HX-Request"):
-        process = await wf_engine.store.load_process(process.id)
+        process = await wf_engine.store.load_process(process.id, system=True)
         return await _render_wizard(request, wf_engine, process)
     return redirect(reverse("onboarding_wizard"))
 
@@ -278,7 +278,7 @@ async def callback_token(request):
     if state.panel not in ("provision", "await"):
         return await _render_wizard(request, wf_engine, process, status=409)
     token = await cb.issue_token(wf_engine.store, process.id)
-    process = await wf_engine.store.load_process(process.id)
+    process = await wf_engine.store.load_process(process.id, system=True)
     response = await _render_wizard(request, wf_engine, process, new_token=token)
     response["Cache-Control"] = "no-store"
     return response

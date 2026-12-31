@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import maintenance_scope
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
 
@@ -87,7 +88,9 @@ class CompactMemoryAction(TaskAction):
 
         now = datetime.now(UTC)
         try:
-            batch = await memory_store.get_entries_for_compaction(now)
+            batch = await memory_store.get_entries_for_compaction(
+                now, **await maintenance_scope(context)
+            )
         except Exception:
             logger.warning("CompactMemoryAction: get_entries_for_compaction failed", exc_info=True)
             context.set_process_property(output_key, result)

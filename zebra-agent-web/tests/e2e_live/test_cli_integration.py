@@ -33,7 +33,9 @@ class TestCliIntegration:
             assert code == 0
 
             # The dashboard activity view reads CREATED processes from this store.
-            created = await django_stores.store.get_processes_by_state(ProcessState.CREATED)
+            created = await django_stores.store.get_processes_by_state(
+                ProcessState.CREATED, system=True
+            )
             ours = next(
                 (p for p in created if marker in (p.properties or {}).get("goal", "")), None
             )

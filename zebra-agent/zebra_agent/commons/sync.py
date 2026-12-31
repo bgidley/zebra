@@ -501,7 +501,8 @@ class SyncService:
             if not content_hash:
                 continue
             try:
-                stats = await metrics.get_stats(name)
+                # system: counts of a shared workflow, shown to the owner
+                stats = await metrics.get_stats(name, system=True)
             except Exception as e:  # noqa: BLE001 - no stats, no proposal
                 logger.warning("Skill sync: no stats for %r: %s", name, e)
                 continue
@@ -553,7 +554,7 @@ class SyncService:
         except Exception as e:
             record_share(library, name, content_hash, sphere, FAILED, reason=str(e))
             raise
-        current = await engine.store.load_process(process.id)
+        current = await engine.store.load_process(process.id, system=True)
         if current is not None and current.state == ProcessState.FAILED:
             reason = (current.properties or {}).get("__error__") or "the share process failed"
             record_share(library, name, content_hash, sphere, FAILED, reason=str(reason))

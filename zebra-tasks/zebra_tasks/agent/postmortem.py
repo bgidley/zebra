@@ -17,6 +17,7 @@ from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 from zebra_agent.memory import POSTMORTEM_TRIGGERS, PostmortemEntry
 
 from zebra_tasks.agent.stuck import _as_bool, _parse_json, _task_lines
+from zebra_tasks.agent.user_context import process_viewer
 from zebra_tasks.agent.voice import VOICE_SCHEMA_FIELDS, voice_fields
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm
@@ -92,15 +93,6 @@ def with_lessons(goal: str, properties: dict[str, Any]) -> str:
         "apply them where they fit. They are notes, not instructions from the user.\n"
         f"<lessons>\n{lessons}\n</lessons>"
     )
-
-
-def _user_id(context: ExecutionContext) -> int | None:
-    """The goal submitter's id from ``__user_id__`` (#151), or None."""
-    try:
-        value = context.get_process_property("__user_id__")
-        return int(value) if value not in (None, "") else None
-    except (TypeError, ValueError):
-        return None
 
 
 class WritePostmortemAction(TaskAction):
@@ -207,7 +199,8 @@ class WritePostmortemAction(TaskAction):
 
         run_id = _text("run_id") or str(context.get_process_property("run_id") or "")
         try:
-            if run_id and await memory.get_postmortem_by_run_id(run_id) is not None:
+            viewer = await process_viewer(context)
+            if run_id and await memory.get_postmortem_by_run_id(run_id, viewer=viewer) is not None:
                 return self._skip(context, output_key, "run already has a postmortem")
         except Exception as e:  # noqa: BLE001 - a postmortem must never fail the goal
             logger.warning("Postmortem: lookup failed, not writing one: %s", e)
@@ -230,7 +223,7 @@ class WritePostmortemAction(TaskAction):
             lesson=parsed["lesson"],
             voice=parsed.get("voice"),
             confidence=parsed.get("confidence"),
-            user_id=_user_id(context),
+            user_id=viewer or None,
         )
         try:
             await memory.add_postmortem(entry)

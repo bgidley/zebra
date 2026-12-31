@@ -191,7 +191,8 @@ async def _goals_async(limit: int) -> int:
 
     store = DjangoMetricsStore()
     await store.initialize()
-    runs = await store.get_recent_runs(limit=limit)
+    # system: run on the host by the operator
+    runs = await store.get_recent_runs(limit=limit, system=True)
     if not runs:
         print("No runs recorded yet.")
         return 0

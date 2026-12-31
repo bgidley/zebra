@@ -50,7 +50,7 @@ class BuilderWatcher:
         """One pass. Returns the number of waits handed an answer."""
         self._in_flight = {k: t for k, t in self._in_flight.items() if not t.done()}
         delivered = 0
-        for task in await self._engine.store.get_ready_tasks():
+        for task in await self._engine.store.get_ready_tasks(system=True):
             if task.id in self._in_flight:
                 continue
             answer = await self._answer_for(task)
@@ -72,7 +72,7 @@ class BuilderWatcher:
     async def _answer_for(self, task: TaskInstance) -> tuple[dict, str] | None:
         """``(output, route)`` for a builder wait whose job has answered, else None."""
         store = self._engine.store
-        process = await store.load_process(task.process_id)
+        process = await store.load_process(task.process_id, system=True)
         if process is None or process.state != ProcessState.RUNNING:
             return None
         definition = await store.load_definition(process.definition_id)
@@ -107,7 +107,7 @@ class BuilderWatcher:
             violations = output.get("violations") or []
             if violations:
                 await self._record_violations(task.process_id, output.get("job_id"), violations)
-            current = await self._engine.store.load_task(task.id)
+            current = await self._engine.store.load_task(task.id, system=True)
             if current is None or current.state != TaskState.READY:
                 return
             logger.info("Builder answered %s for task %s", route, task.id[:12])
@@ -120,7 +120,7 @@ class BuilderWatcher:
     async def _record_violations(self, process_id: str, job_id: str | None, violations: list):
         """Append capability-budget breaches to the process record (#172)."""
         store = self._engine.store
-        process = await store.load_process(process_id)
+        process = await store.load_process(process_id, system=True)
         if process is None:
             return
         recorded = list(process.properties.get(VIOLATIONS_KEY, []))
@@ -131,7 +131,11 @@ class BuilderWatcher:
 
     async def _cancel_orphans(self) -> None:
         for job_id, process_id in self._spool.live_jobs():
-            process = await self._engine.store.load_process(process_id) if process_id else None
+            process = (
+                await self._engine.store.load_process(process_id, system=True)
+                if process_id
+                else None
+            )
             if process is None or process.state in _ENDED:
                 logger.info("Cancelling build job %s: its process has ended", job_id[:12])
                 try:

@@ -142,7 +142,7 @@ async def test_a_modified_library_copy_is_never_started(onboarding_env):
     with pytest.raises(ob.OnboardingRefused) as refused:
         await ob.start_session(engine, library)
     assert refused.value.status == 503
-    assert await engine.store.get_processes_by_state(ProcessState.RUNNING) == []
+    assert await engine.store.get_processes_by_state(ProcessState.RUNNING, system=True) == []
 
 
 def test_only_allowlisted_workflows_can_launch(tmp_path):
@@ -251,9 +251,11 @@ async def test_idle_sessions_expire_and_active_ones_stay(onboarding_env):
     await sync_to_async(ProcessInstanceModel.objects.filter(id=idle.id).update)(updated_at=old)
 
     assert await ob.expire_idle_sessions(engine, force=True) == [idle.id]
-    assert (await engine.store.load_process(idle.id)).state == ProcessState.FAILED
-    assert "expired" in (await engine.store.load_process(idle.id)).properties["__error__"]
-    assert (await engine.store.load_process(active.id)).state == ProcessState.RUNNING
+    assert (await engine.store.load_process(idle.id, system=True)).state == ProcessState.FAILED
+    assert (
+        "expired" in (await engine.store.load_process(idle.id, system=True)).properties["__error__"]
+    )
+    assert (await engine.store.load_process(active.id, system=True)).state == ProcessState.RUNNING
     # throttled: a second call within the hour does nothing
     assert await ob.expire_idle_sessions(engine) == []
 

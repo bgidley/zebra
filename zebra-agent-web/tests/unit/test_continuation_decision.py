@@ -29,7 +29,7 @@ class _StubMetricsStore:
     def __init__(self, run):
         self._run = run
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return self._run if run_id == self._run.id else None
 
     async def get_task_executions(self, run_id):

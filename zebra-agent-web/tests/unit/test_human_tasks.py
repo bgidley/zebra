@@ -199,7 +199,7 @@ GENERATED_FORM = {
 async def _start_generated_schema_workflow(wf_engine, form=GENERATED_FORM):
     """Start the generated-schema workflow with ``followup_form`` set."""
     process, pending = await _start_workflow(wf_engine, _generated_schema_definition())
-    running = await wf_engine.store.load_process(process.id)
+    running = await wf_engine.store.load_process(process.id, system=True)
     props = {
         **running.properties,
         "followup_form": form,
@@ -284,7 +284,7 @@ class _StubMetricsStore:
     async def get_recent_runs(self, limit=10):
         return []
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
     async def get_task_executions(self, run_id):
@@ -364,7 +364,7 @@ class TestPendingTasksList:
         # WorkflowRunModel entry (metrics store returns empty list).
         # Reload after start_process so we have the RUNNING-state version.
         run_id = "test-run-id-not-in-metrics"
-        running_process = await wf_engine.store.load_process(process.id)
+        running_process = await wf_engine.store.load_process(process.id, system=True)
         updated = running_process.model_copy(update={"properties": {"run_id": run_id}})
         await wf_engine.store.save_process(updated)
 
@@ -514,7 +514,7 @@ class _ConfigurableMetricsStore:
     async def get_recent_runs(self, limit=10):
         return self._completed[:limit]
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return next((r for r in self._completed if r.id == run_id), None)
 
     async def get_task_executions(self, run_id):
@@ -677,7 +677,7 @@ class TestHumanTaskForm:
         task = pending[0]
 
         # Set the process property that the template default references
-        running = await wf_engine.store.load_process(process.id)
+        running = await wf_engine.store.load_process(process.id, system=True)
         updated = running.model_copy(update={"properties": {"questions": "Q1: What is 1+1?"}})
         await wf_engine.store.save_process(updated)
 
@@ -694,7 +694,7 @@ class TestHumanTaskForm:
         process, pending = await _start_workflow(wf_engine, defn)
         task = pending[0]
 
-        running = await wf_engine.store.load_process(process.id)
+        running = await wf_engine.store.load_process(process.id, system=True)
         resp = "## Plan\n\n- **first** step\n\n<script>alert(1)</script>"
         props = {"__task_output_draft": {"response": resp}}
         await wf_engine.store.save_process(running.model_copy(update={"properties": props}))
@@ -718,7 +718,7 @@ class TestHumanTaskForm:
         process, pending = await _start_workflow(wf_engine, defn)
         task = pending[0]
 
-        running = await wf_engine.store.load_process(process.id)
+        running = await wf_engine.store.load_process(process.id, system=True)
         props = {"review_result": {"dispute_notes": "O5: Zebra met, Claude partial"}}
         await wf_engine.store.save_process(running.model_copy(update={"properties": props}))
 
@@ -734,7 +734,7 @@ class TestHumanTaskForm:
         process, pending = await _start_workflow(wf_engine, defn)
         task = pending[0]
 
-        running = await wf_engine.store.load_process(process.id)
+        running = await wf_engine.store.load_process(process.id, system=True)
         props = {
             "questions": "Q1: What is 1+1?",
             "__task_output_draft": {"response": {"verdicts": [{"id": "O1"}]}},
@@ -756,7 +756,7 @@ class TestHumanTaskForm:
         process, pending = await _start_workflow(wf_engine, defn)
         task = pending[0]
 
-        running = await wf_engine.store.load_process(process.id)
+        running = await wf_engine.store.load_process(process.id, system=True)
         props = {"questions": "1. **What** is 1+1?"}
         await wf_engine.store.save_process(running.model_copy(update={"properties": props}))
 
@@ -1033,7 +1033,7 @@ class TestAPITaskComplete:
 class _StubMetricsStoreEmpty:
     """Metrics store stub that returns None for all runs (simulates missing record)."""
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         return None
 
     async def get_task_executions(self, run_id):
@@ -1128,7 +1128,7 @@ class _StubMetricsStoreWithRun:
     def __init__(self, run):
         self._run = run
 
-    async def get_run(self, run_id):
+    async def get_run(self, run_id, **_who):
         if run_id == self._run.id:
             return self._run
         return None

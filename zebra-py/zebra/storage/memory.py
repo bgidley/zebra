@@ -13,7 +13,7 @@ from zebra.core.models import (
     TaskInstance,
     TaskState,
 )
-from zebra.storage.base import StateStore
+from zebra.storage.base import StateStore, scoped_read
 
 
 class InMemoryStore(StateStore):
@@ -60,9 +60,11 @@ class InMemoryStore(StateStore):
     async def save_process(self, process: ProcessInstance) -> None:
         self._processes[process.id] = process
 
+    @scoped_read
     async def load_process(self, process_id: str) -> ProcessInstance | None:
         return self._processes.get(process_id)
 
+    @scoped_read
     async def list_processes(
         self, definition_id: str | None = None, include_completed: bool = False
     ) -> list[ProcessInstance]:
@@ -84,10 +86,12 @@ class InMemoryStore(StateStore):
         self._events = [e for e in self._events if e.process_id != process_id]
         return True
 
+    @scoped_read
     async def get_running_processes(self) -> list[ProcessInstance]:
         """Get all processes in RUNNING state (excluding PAUSED)."""
         return [p for p in self._processes.values() if p.state == ProcessState.RUNNING]
 
+    @scoped_read
     async def get_processes_by_state(
         self,
         state: ProcessState,
@@ -100,6 +104,7 @@ class InMemoryStore(StateStore):
         results.sort(key=lambda p: p.created_at)
         return results
 
+    @scoped_read
     async def list_child_processes(self, parent_process_id: str) -> list[ProcessInstance]:
         children = [p for p in self._processes.values() if p.parent_process_id == parent_process_id]
         children.sort(key=lambda p: p.created_at)
@@ -112,9 +117,11 @@ class InMemoryStore(StateStore):
     async def save_task(self, task: TaskInstance) -> None:
         self._tasks[task.id] = task
 
+    @scoped_read
     async def load_task(self, task_id: str) -> TaskInstance | None:
         return self._tasks.get(task_id)
 
+    @scoped_read
     async def load_tasks_for_process(self, process_id: str) -> list[TaskInstance]:
         return [t for t in self._tasks.values() if t.process_id == process_id]
 
@@ -124,6 +131,7 @@ class InMemoryStore(StateStore):
             return True
         return False
 
+    @scoped_read
     async def get_running_tasks(self, process_id: str | None = None) -> list[TaskInstance]:
         """Get all tasks in RUNNING state, optionally filtered by process_id."""
         tasks = self._tasks.values()
@@ -138,9 +146,11 @@ class InMemoryStore(StateStore):
     async def save_foe(self, foe: FlowOfExecution) -> None:
         self._foes[foe.id] = foe
 
+    @scoped_read
     async def load_foe(self, foe_id: str) -> FlowOfExecution | None:
         return self._foes.get(foe_id)
 
+    @scoped_read
     async def load_foes_for_process(self, process_id: str) -> list[FlowOfExecution]:
         return [f for f in self._foes.values() if f.process_id == process_id]
 
@@ -158,6 +168,7 @@ class InMemoryStore(StateStore):
     async def save_process_event(self, event: ProcessEvent) -> None:
         self._events.append(event)
 
+    @scoped_read
     async def load_process_events(self, process_ids: list[str]) -> list[ProcessEvent]:
         wanted = set(process_ids)
         events = [e for e in self._events if e.process_id in wanted]

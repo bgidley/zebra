@@ -62,6 +62,7 @@ def library(tmp_path):
 @pytest.fixture
 def context(library):
     ctx = MagicMock()
+    ctx.store.process_owner = AsyncMock(return_value=None)
     ctx.process.id = "process-1"
     ctx.process.properties = {}
     ctx.extras = {"__workflow_library__": library}

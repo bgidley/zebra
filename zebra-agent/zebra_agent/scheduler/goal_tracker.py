@@ -75,7 +75,7 @@ class GoalTracker:
             return
         self._seeded = True
         running = await self._engine.store.get_processes_by_state(
-            ProcessState.RUNNING, exclude_children=True
+            ProcessState.RUNNING, exclude_children=True, system=True
         )
         for process in running:
             props = process.properties or {}
@@ -125,7 +125,7 @@ class GoalTracker:
             if goal.task is not None and not goal.task.done():
                 await asyncio.wait({goal.task}, timeout=poll_interval)
 
-            process = await self._engine.store.load_process(goal.process_id)
+            process = await self._engine.store.load_process(goal.process_id, system=True)
             if process is None or process.state in _TERMINAL:
                 return "finished", None
 
@@ -157,7 +157,7 @@ class GoalTracker:
                     )
                 goal.task = None
 
-            process = await self._engine.store.load_process(goal.process_id)
+            process = await self._engine.store.load_process(goal.process_id, system=True)
             if process is None:
                 del self._goals[goal.process_id]
             elif process.state in _TERMINAL:
@@ -195,7 +195,7 @@ class GoalTracker:
                 await goal.task
             goal.task = None
             try:
-                process = await self._engine.store.load_process(goal.process_id)
+                process = await self._engine.store.load_process(goal.process_id, system=True)
                 if process is not None and process.state not in _TERMINAL:
                     await self._engine.fail_process(goal.process_id, reason)
             except Exception:

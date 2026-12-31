@@ -135,7 +135,7 @@ async def test_knowledge_search_is_semantic_and_skips_deleted(caplog):
     editor = entry("editor", "writes code in vim")
     for e in (seat, diet, editor):
         await store.add_entry(e)
-    await store.soft_delete_entry(diet.id)
+    await store.soft_delete_entry(diet.id, viewer=user_id)
 
     found = await store.search_entries(user_id, "book a plane ticket to Rome", limit=3)
 

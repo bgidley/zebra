@@ -36,7 +36,7 @@ class Command(BaseCommand):
         from zebra_tasks.llm.client import get_llm
 
         now = datetime.now(UTC)
-        batch = await agent_loop.memory.get_entries_for_compaction(now)
+        batch = await agent_loop.memory.get_entries_for_compaction(now, system=True)
 
         if batch.is_empty():
             self.stdout.write("Nothing to compact.")

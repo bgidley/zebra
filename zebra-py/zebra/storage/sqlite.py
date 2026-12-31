@@ -22,7 +22,7 @@ from zebra.core.models import (
     TaskInstance,
     TaskState,
 )
-from zebra.storage.base import StateStore
+from zebra.storage.base import StateStore, scoped_read
 
 
 def _serialize_json(data: Any, context: str) -> str:
@@ -243,6 +243,7 @@ class SQLiteStore(StateStore):
         )
         await conn.commit()
 
+    @scoped_read
     async def load_process(self, process_id: str) -> ProcessInstance | None:
         conn = self._ensure_connected()
         cursor = await conn.execute("SELECT * FROM process_instances WHERE id = ?", (process_id,))
@@ -251,6 +252,7 @@ class SQLiteStore(StateStore):
             return None
         return self._row_to_process(row)
 
+    @scoped_read
     async def list_processes(
         self, definition_id: str | None = None, include_completed: bool = False
     ) -> list[ProcessInstance]:
@@ -283,6 +285,7 @@ class SQLiteStore(StateStore):
         await conn.commit()
         return cursor.rowcount > 0
 
+    @scoped_read
     async def get_running_processes(self) -> list[ProcessInstance]:
         """Get all processes in RUNNING state (excluding PAUSED)."""
         conn = self._ensure_connected()
@@ -297,6 +300,7 @@ class SQLiteStore(StateStore):
         rows = await cursor.fetchall()
         return [self._row_to_process(row) for row in rows]
 
+    @scoped_read
     async def get_processes_by_state(
         self,
         state: ProcessState,
@@ -325,6 +329,7 @@ class SQLiteStore(StateStore):
         rows = await cursor.fetchall()
         return [self._row_to_process(row) for row in rows]
 
+    @scoped_read
     async def list_child_processes(self, parent_process_id: str) -> list[ProcessInstance]:
         conn = self._ensure_connected()
         cursor = await conn.execute(
@@ -387,6 +392,7 @@ class SQLiteStore(StateStore):
         )
         await conn.commit()
 
+    @scoped_read
     async def load_task(self, task_id: str) -> TaskInstance | None:
         conn = self._ensure_connected()
         cursor = await conn.execute("SELECT * FROM task_instances WHERE id = ?", (task_id,))
@@ -395,6 +401,7 @@ class SQLiteStore(StateStore):
             return None
         return self._row_to_task(row)
 
+    @scoped_read
     async def load_tasks_for_process(self, process_id: str) -> list[TaskInstance]:
         conn = self._ensure_connected()
         cursor = await conn.execute(
@@ -410,6 +417,7 @@ class SQLiteStore(StateStore):
         await conn.commit()
         return cursor.rowcount > 0
 
+    @scoped_read
     async def get_running_tasks(self, process_id: str | None = None) -> list[TaskInstance]:
         """Get all tasks in RUNNING state, optionally filtered by process_id."""
         conn = self._ensure_connected()
@@ -459,6 +467,7 @@ class SQLiteStore(StateStore):
         )
         await conn.commit()
 
+    @scoped_read
     async def load_foe(self, foe_id: str) -> FlowOfExecution | None:
         conn = self._ensure_connected()
         cursor = await conn.execute("SELECT * FROM foes WHERE id = ?", (foe_id,))
@@ -472,6 +481,7 @@ class SQLiteStore(StateStore):
             created_at=datetime.fromisoformat(row["created_at"]),
         )
 
+    @scoped_read
     async def load_foes_for_process(self, process_id: str) -> list[FlowOfExecution]:
         conn = self._ensure_connected()
         cursor = await conn.execute(
@@ -524,6 +534,7 @@ class SQLiteStore(StateStore):
         )
         await conn.commit()
 
+    @scoped_read
     async def load_process_events(self, process_ids: list[str]) -> list[ProcessEvent]:
         if not process_ids:
             return []

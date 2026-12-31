@@ -198,7 +198,7 @@ class ParallelSubworkflowsAction(TaskAction):
             await start_child(context, sub_process.id, timeout)
 
             if fail_fast:
-                started = await context.store.load_process(sub_process.id)
+                started = await context.store.load_process(sub_process.id, system=True)
                 if started is not None and started.state == ProcessState.FAILED:
                     break
 

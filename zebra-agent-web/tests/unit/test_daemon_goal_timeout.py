@@ -61,6 +61,6 @@ async def test_slow_goal_is_failed_at_goal_timeout():
         )
 
     assert loop.time() - began < 5
-    stored = await engine.store.load_process(process.id)
+    stored = await engine.store.load_process(process.id, system=True)
     assert stored.state == ProcessState.FAILED
     assert "Timed out after 0.2s" in stored.properties["__error__"]

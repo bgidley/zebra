@@ -219,7 +219,7 @@ async def test_get_processes_by_state_unfiltered_for_daemon(user_a, user_b):
     await _create()
 
     store = DjangoStore()
-    results = await store.get_processes_by_state(ProcessState.CREATED)
+    results = await store.get_processes_by_state(ProcessState.CREATED, system=True)
 
     ids = {p.id for p in results}
     assert "proc-daemon-a" in ids
@@ -292,7 +292,7 @@ async def test_metrics_get_recent_runs_unfiltered_for_daemon(user_a, user_b):
     await _create()
 
     store = DjangoMetricsStore()
-    runs = await store.get_recent_runs(limit=10)
+    runs = await store.get_recent_runs(limit=10, system=True)
 
     ids = {r.id for r in runs}
     assert "mrun-d-a" in ids
@@ -377,7 +377,7 @@ async def test_memory_get_workflow_memories_unfiltered_for_daemon(user_a, user_b
     await _create()
 
     store = DjangoMemoryStore()
-    memories = await store.get_workflow_memories("wf-ns-d")
+    memories = await store.get_workflow_memories("wf-ns-d", system=True)
 
     ids = {m.id for m in memories}
     assert "wmem-d-a" in ids

@@ -8,6 +8,8 @@ from datetime import datetime
 from asgiref.sync import sync_to_async
 from zebra_agent.storage.interfaces import EthicsAuditEntry, EthicsAuditStore
 
+from zebra_agent_web.scoping import resolve_viewer, visible_to
+
 logger = logging.getLogger(__name__)
 
 
@@ -66,12 +68,17 @@ class DjangoEthicsAuditStore(EthicsAuditStore):
         to_date: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[EthicsAuditEntry]:
+        viewer = resolve_viewer(viewer, system, "ethics_audit.list_entries")
+
         @sync_to_async(thread_sensitive=False)
         def _query() -> list[EthicsAuditEntry]:
             from zebra_agent_web.api.models import EthicsAuditEntryModel
 
-            qs = EthicsAuditEntryModel.objects.order_by("-evaluated_at")
+            qs = visible_to(EthicsAuditEntryModel.objects.all(), viewer).order_by("-evaluated_at")
             if approved is not None:
                 qs = qs.filter(approved=approved)
             if process_id is not None:
@@ -84,13 +91,17 @@ class DjangoEthicsAuditStore(EthicsAuditStore):
 
         return await _query()
 
-    async def get(self, entry_id: str) -> EthicsAuditEntry | None:
+    async def get(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> EthicsAuditEntry | None:
+        viewer = resolve_viewer(viewer, system, "ethics_audit.get")
+
         @sync_to_async(thread_sensitive=False)
         def _get() -> EthicsAuditEntry | None:
             from zebra_agent_web.api.models import EthicsAuditEntryModel
 
             try:
-                row = EthicsAuditEntryModel.objects.get(id=entry_id)
+                row = visible_to(EthicsAuditEntryModel.objects.all(), viewer).get(id=entry_id)
                 return _to_entry(row)
             except EthicsAuditEntryModel.DoesNotExist:
                 return None

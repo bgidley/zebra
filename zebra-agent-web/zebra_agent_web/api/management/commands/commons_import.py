@@ -71,8 +71,8 @@ class Command(BaseCommand):
             process_id = await start_judged_import(
                 text, user_id=owner, expected_zebra=_pubkey(expected), wait=True
             )
-            status = await workflow_status(engine_module.get_engine(), process_id)
-            process = await engine_module.get_store().load_process(process_id)
+            status = await workflow_status(engine_module.get_engine(), process_id, system=True)
+            process = await engine_module.get_store().load_process(process_id, system=True)
             status["result"] = (process.properties or {}).get("commons_import_result")
             return status
 

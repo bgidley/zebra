@@ -144,12 +144,12 @@ class Metrics:
             name, total_runs=runs, successful_runs=runs if ok is None else ok, avg_rating=rating
         )
 
-    async def get_stats(self, name: str) -> WorkflowStats:
+    async def get_stats(self, name: str, **_who) -> WorkflowStats:
         if self.raise_on_stats:
             raise RuntimeError("metrics store down")
         return self.stats.get(name, WorkflowStats(name))
 
-    async def get_spend_for_processes(self, process_ids):
+    async def get_spend_for_processes(self, process_ids, **_who):
         return None if self.spend is None else (self.spend, 0, 0)
 
 

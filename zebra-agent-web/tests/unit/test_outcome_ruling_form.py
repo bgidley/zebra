@@ -97,7 +97,7 @@ async def _park_ruling(wf: WorkflowEngine) -> tuple[str, str]:
             "review_result": result,
         },
     )
-    running = await wf.store.load_process(process.id)
+    running = await wf.store.load_process(process.id, system=True)
     await wf.store.save_process(running.model_copy(update={"state": ProcessState.RUNNING}))
     task = TaskInstance(
         id="ruling-v6",
@@ -140,7 +140,7 @@ async def test_a_ruling_needs_a_pick_then_records_it_per_outcome(
     refused = await authenticated_async_client.post(
         f"/tasks/{task_id}/submit/", {"O1": "", "O1_note": "unsure"}
     )
-    task = await wf_engine.store.load_task(task_id)
+    task = await wf_engine.store.load_task(task_id, system=True)
     assert task.state == TaskState.READY
     assert "This field is required." in refused.content.decode()
 
@@ -148,7 +148,7 @@ async def test_a_ruling_needs_a_pick_then_records_it_per_outcome(
         f"/tasks/{task_id}/submit/", {"O1": "partial", "O1_note": "lock files unscanned"}
     )
 
-    process = await wf_engine.store.load_process(process_id)
+    process = await wf_engine.store.load_process(process_id, system=True)
     assert process.state == ProcessState.COMPLETE
     result = process.properties["review_result"]
     assert result["status"] == "ruled"

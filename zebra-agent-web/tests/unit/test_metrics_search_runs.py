@@ -47,7 +47,7 @@ async def test_date_window(user_a, user_b):
     runs = await DjangoMetricsStore().search_runs(
         since=datetime(2026, 10, 2, tzinfo=UTC),
         until=datetime(2026, 10, 5, tzinfo=UTC),
-        user_id=user_a.id,
+        viewer=user_a.id,
     )
     assert [r.id for r in runs] == ["r3"]
 
@@ -55,7 +55,7 @@ async def test_date_window(user_a, user_b):
 @pytest.mark.django_db(transaction=True)
 async def test_text_case_insensitive_newest_first(user_a, user_b):
     await _seed(user_a, user_b)
-    runs = await DjangoMetricsStore().search_runs(text="PENSION", user_id=user_a.id)
+    runs = await DjangoMetricsStore().search_runs(text="PENSION", viewer=user_a.id)
     assert [r.id for r in runs] == ["r3", "r1"]
 
 
@@ -63,7 +63,7 @@ async def test_text_case_insensitive_newest_first(user_a, user_b):
 async def test_combined_filters(user_a, user_b):
     await _seed(user_a, user_b)
     runs = await DjangoMetricsStore().search_runs(
-        text="pension", workflow_name="Research", success=True, user_id=user_a.id
+        text="pension", workflow_name="Research", success=True, viewer=user_a.id
     )
     assert [r.id for r in runs] == ["r1"]
 
@@ -83,7 +83,7 @@ async def test_current_user_scoping(user_a, user_b):
 async def test_explicit_user_without_request_user(user_a, user_b):
     """The daemon has no request user; an explicit user_id still scopes results."""
     await _seed(user_a, user_b)
-    runs = await DjangoMetricsStore().search_runs(user_id=user_b.id)
+    runs = await DjangoMetricsStore().search_runs(viewer=user_b.id)
     assert [r.id for r in runs] == ["rb"]
 
 
@@ -102,7 +102,7 @@ async def test_limit_capped(user_a, user_b):
         )
 
     await _many()
-    assert len(await DjangoMetricsStore().search_runs(limit=10000)) == 200
+    assert len(await DjangoMetricsStore().search_runs(limit=10000, system=True)) == 200
 
 
 @pytest.mark.django_db(transaction=True)
@@ -122,23 +122,23 @@ async def test_text_wildcards_are_literal(user_a, user_b):
 
     await _add()
     store = DjangoMetricsStore()
-    assert [r.id for r in await store.search_runs(text="100%", user_id=user_a.id)] == ["pct"]
-    assert await store.search_runs(text="%", user_id=user_b.id) == []
-    assert await store.search_runs(text="_", user_id=user_a.id) == []
+    assert [r.id for r in await store.search_runs(text="100%", viewer=user_a.id)] == ["pct"]
+    assert await store.search_runs(text="%", viewer=user_b.id) == []
+    assert await store.search_runs(text="_", viewer=user_a.id) == []
 
 
 @pytest.mark.django_db(transaction=True)
 async def test_multi_word_text_matches_any_keyword(user_a, user_b):
     """F150: keywords are matched individually, still scoped to the user."""
     await _seed(user_a, user_b)
-    runs = await DjangoMetricsStore().search_runs(text="pension plans", user_id=user_a.id)
+    runs = await DjangoMetricsStore().search_runs(text="pension plans", viewer=user_a.id)
     assert [r.id for r in runs] == ["r3", "r1"]
 
 
 @pytest.mark.django_db(transaction=True)
 async def test_keywords_or_across_goals(user_a, user_b):
     await _seed(user_a, user_b)
-    runs = await DjangoMetricsStore().search_runs(text="autumn pension", user_id=user_a.id)
+    runs = await DjangoMetricsStore().search_runs(text="autumn pension", viewer=user_a.id)
     assert [r.id for r in runs] == ["r5", "r3", "r1"]
 
 
@@ -146,7 +146,7 @@ async def test_keywords_or_across_goals(user_a, user_b):
 async def test_runs_carry_owner_user_id(user_a, user_b):
     """Runs expose their owner so the dream-cycle knowledge review can group them (F153)."""
     await _seed(user_a, user_b)
-    runs = await DjangoMetricsStore().get_runs_since(datetime(2026, 10, 1, tzinfo=UTC))
+    runs = await DjangoMetricsStore().get_runs_since(datetime(2026, 10, 1, tzinfo=UTC), system=True)
     owners = {r.id: r.user_id for r in runs}
     assert owners["r1"] == user_a.id
     assert owners["rb"] == user_b.id

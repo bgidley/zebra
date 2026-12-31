@@ -100,8 +100,8 @@ Every user-data row gets two columns:
 | `scope` | `private` (default) or `shared:<domain>`. |
 
 Visibility rule, the only one: a viewer sees a row iff `row.user_id == viewer` **or**
-(`row.scope == shared:D` and viewer has a `DomainShareModel` grant on `D`). System rows
-(`user_id IS NULL`, e.g. built-in workflow memories) are visible to all members.
+(`row.scope == shared:D` and viewer has a `DomainShareModel` grant on `D`). Rows with no user
+(`user_id IS NULL`) are visible to the Zebra's owner only (#370, #242).
 
 ### 3.3 Scoping by data class
 
@@ -121,7 +121,8 @@ Visibility rule, the only one: a viewer sees a row iff `row.user_id == viewer` *
 ### 3.4 Migration
 
 - Add `scope` (default `private`) to the tables above, `user_id` to `zebra_llm_spend` and the
-  remaining stores. Backfill existing `NULL` `user_id` to the owner (as migration 0011 did).
+  remaining stores. `NULL` rows are not assigned to anyone: subflows and spend take their root
+  process's user where it has one (0042, #242), the rest stay with the owner's view.
 - Move `SystemStateModel.user_display_name/user_identity_id` into a `HouseholdMember` row for the
   owner, and keep reading the old fields for one release.
 - Plain columns and composite indexes `(user_id, scope)`, portable to PostgreSQL. No VPD (decided).
@@ -132,7 +133,7 @@ Visibility rule, the only one: a viewer sees a row iff `row.user_id == viewer` *
 
 - **Store layer**: one helper, `visible_to(qs, viewer)`, in `zebra-agent-web`, applied by every
   Django store read. Abstract store ABCs take an explicit `viewer: int | None` where they don't
-  already take `user_id` (closes the "Partial" REQ-USR-002 gap in the as-is).
+  already take `user_id`. **Done in #242.**
 - **Fail closed**: a read with no viewer and no explicit `system=True` raises. Daemon code, routines
   and task actions pass the process's `__user_id__` as the viewer. The ContextVar stays as the
   request default.

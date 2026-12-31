@@ -196,7 +196,7 @@ class SchedulerLoop:
             return "skipped"
 
         for state in (ProcessState.CREATED, ProcessState.RUNNING):
-            for process in await self._engine.store.get_processes_by_state(state):
+            for process in await self._engine.store.get_processes_by_state(state, system=True):
                 if (process.properties or {}).get("__routine__") != routine.name:
                     continue
                 if now - process.created_at < PENDING_GOAL_MAX_AGE:

@@ -236,7 +236,9 @@ class WorkflowCuratorAction(TaskAction):
             logger.warning("workflow_curator: no __metrics_store__; failing rule skipped")
             return {}
         try:
-            return {s.workflow_name: s for s in await metrics.get_all_stats()}
+            # system: the library is shared, so whether a workflow is used counts every
+            # user's runs; the stats are counts only.
+            return {s.workflow_name: s for s in await metrics.get_all_stats(system=True)}
         except Exception as e:
             logger.warning("workflow_curator: could not load workflow stats: %s", e)
             return {}

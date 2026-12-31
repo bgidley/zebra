@@ -61,7 +61,7 @@ class Command(BaseCommand):
         engine = agent_engine.get_agent_loop().engine
 
         if options["status"]:
-            return await workflow_status(engine, options["status"])
+            return await workflow_status(engine, options["status"], system=True)
 
         if not options["workflow"]:
             return {"status": "failed", "error": "Give a workflow name or --status"}

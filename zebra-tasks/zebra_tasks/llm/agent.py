@@ -621,6 +621,8 @@ class LLMAgentAction(LLMCallAction):
         try:
             from zebra_agent.metrics import WorkflowRun
 
+            from zebra_tasks.agent.user_context import owner_id
+
             props = result.get("properties") or {}
             await metrics.record_run(
                 WorkflowRun(
@@ -633,7 +635,7 @@ class LLMAgentAction(LLMCallAction):
                     error=result.get("error"),
                     output=result.get("output"),
                     model=props.get("__llm_model__"),
-                    user_id=props.get("__user_id__"),
+                    user_id=await owner_id(context),
                 )
             )
         except Exception as e:

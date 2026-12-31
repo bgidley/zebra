@@ -37,7 +37,7 @@ class GoalScheduler:
         from zebra.core.models import ProcessState
 
         processes = await self._store.get_processes_by_state(
-            ProcessState.CREATED, exclude_children=True
+            ProcessState.CREATED, exclude_children=True, system=True
         )
         # A replay (#170) is started by whoever created it, never queued as a goal.
         processes = [p for p in processes if REPLAY_KEY not in (p.properties or {})]

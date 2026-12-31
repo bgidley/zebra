@@ -64,10 +64,12 @@ def _task_summary(executions: list) -> dict[str, Any]:
     }
 
 
-async def _executions(metrics_store: Any, run_id: str, cache: dict[str, list]) -> list:
+async def _executions(
+    metrics_store: Any, run_id: str, cache: dict[str, list], scope: dict[str, Any]
+) -> list:
     if run_id not in cache:
         try:
-            cache[run_id] = list(await metrics_store.get_task_executions(run_id))
+            cache[run_id] = list(await metrics_store.get_task_executions(run_id, **scope))
         except Exception as e:  # task history is optional detail
             logger.warning("Could not load task executions for run %s: %s", run_id, e)
             cache[run_id] = []
@@ -78,6 +80,7 @@ async def analyze_continuations(
     metrics_store: Any,
     cutoff: datetime,
     min_continuations_for_proposal: int = 2,
+    scope: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Gather and analyse continuation chains whose continuations started since *cutoff*.
 
@@ -87,11 +90,13 @@ async def analyze_continuations(
         cutoff: Start of the analysis window.
         min_continuations_for_proposal: How often a workflow must be continued before
             an "extend this workflow" proposal is made.
+        scope: Whose runs to read: the store's ``viewer`` or ``system`` argument (#242).
 
     Returns:
         The ``continuation_analysis`` dict (see ``empty_continuation_analysis``).
     """
-    continuations = list(await metrics_store.get_continuations_since(cutoff))
+    scope = scope or {}
+    continuations = list(await metrics_store.get_continuations_since(cutoff, **scope))
     if not continuations:
         logger.info("Dream cycle: no continuations since %s", cutoff.isoformat())
         return empty_continuation_analysis()
@@ -109,18 +114,18 @@ async def analyze_continuations(
 
     chain_user_ids: set[int] = set()
     for leaf in leaves:
-        chain_runs = list(await metrics_store.get_run_chain(leaf.id))
+        chain_runs = list(await metrics_store.get_run_chain(leaf.id, **scope))
         if len(chain_runs) < 2:
             continue
         chain_user_ids.update(
             r.user_id for r in chain_runs if isinstance(getattr(r, "user_id", None), int)
         )
         root = chain_runs[0]
-        root_execs = await _executions(metrics_store, root.id, exec_cache)
+        root_execs = await _executions(metrics_store, root.id, exec_cache, scope)
         steps = []
         for prev, cont in zip(chain_runs, chain_runs[1:], strict=False):
             links[cont.id] = (prev, cont)
-            cont_execs = await _executions(metrics_store, cont.id, exec_cache)
+            cont_execs = await _executions(metrics_store, cont.id, exec_cache, scope)
             steps.append(
                 {
                     "run_id": cont.id,
@@ -168,9 +173,10 @@ async def analyze_continuations(
         if cont.workflow_name == prev.workflow_name:
             continue
         prev_ids = {
-            e.task_definition_id for e in await _executions(metrics_store, prev.id, exec_cache)
+            e.task_definition_id
+            for e in await _executions(metrics_store, prev.id, exec_cache, scope)
         }
-        for e in await _executions(metrics_store, cont.id, exec_cache):
+        for e in await _executions(metrics_store, cont.id, exec_cache, scope):
             if e.state == "complete" and e.task_definition_id not in prev_ids:
                 added.setdefault(prev.workflow_name, Counter())[e.task_name] += 1
 

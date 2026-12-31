@@ -2,6 +2,11 @@
 
 This module defines the interfaces for memory and metrics storage that can be
 implemented by different backends (in-memory, Django ORM, PostgreSQL, etc.).
+
+Reads of one user's data take that user: ``user_id``, or ``viewer`` with ``system=True`` as
+the only way to read everybody's (the Zebra's own upkeep). A backend that holds several
+users' rows raises ``ViewerRequiredError`` when neither is given; the in-memory ones hold
+one user's session, so there a read that names nobody returns everything (#242).
 """
 
 from __future__ import annotations
@@ -90,18 +95,27 @@ class MemoryStore(ABC):
 
     @abstractmethod
     async def get_workflow_memories(
-        self, workflow_name: str, limit: int = 10
+        self,
+        workflow_name: str,
+        limit: int = 10,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[WorkflowMemoryEntry]:
         """Get recent memory entries for a specific workflow, newest first."""
         ...
 
     @abstractmethod
-    async def get_recent_workflow_memories(self, limit: int = 20) -> list[WorkflowMemoryEntry]:
+    async def get_recent_workflow_memories(
+        self, limit: int = 20, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowMemoryEntry]:
         """Get the most recent workflow memory entries across all workflows."""
         ...
 
     @abstractmethod
-    async def update_user_feedback(self, run_id: str, feedback: str) -> bool:
+    async def update_user_feedback(
+        self, run_id: str, feedback: str, *, viewer: int | None = None, system: bool = False
+    ) -> bool:
         """Update user feedback on the workflow memory entry for a run.
 
         Args:
@@ -114,7 +128,9 @@ class MemoryStore(ABC):
         ...
 
     @abstractmethod
-    async def get_workflow_memory_by_run_id(self, run_id: str) -> WorkflowMemoryEntry | None:
+    async def get_workflow_memory_by_run_id(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowMemoryEntry | None:
         """Return the workflow memory entry for a specific run, or None if not found.
 
         Args:
@@ -130,7 +146,9 @@ class MemoryStore(ABC):
     # =========================================================================
 
     @abstractmethod
-    async def get_conceptual_memories(self, limit: int = 50) -> list[ConceptualMemoryEntry]:
+    async def get_conceptual_memories(
+        self, limit: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[ConceptualMemoryEntry]:
         """Get all conceptual memory entries, most recently updated first."""
         ...
 
@@ -140,8 +158,10 @@ class MemoryStore(ABC):
         ...
 
     @abstractmethod
-    async def clear_conceptual_memories(self) -> None:
-        """Remove all conceptual memory entries (used during full rebuild)."""
+    async def clear_conceptual_memories(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> None:
+        """Remove the viewer's conceptual memories; ``system=True`` removes everybody's."""
         ...
 
     # =========================================================================
@@ -149,7 +169,9 @@ class MemoryStore(ABC):
     # =========================================================================
 
     @abstractmethod
-    async def get_conceptual_context_for_llm(self) -> str:
+    async def get_conceptual_context_for_llm(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> str:
         """Format conceptual memory as a context string for the LLM.
 
         Returns a compact summary of goal patterns and recommended workflows,
@@ -158,7 +180,9 @@ class MemoryStore(ABC):
         ...
 
     @abstractmethod
-    async def get_workflow_context_for_llm(self, workflow_name: str) -> str:
+    async def get_workflow_context_for_llm(
+        self, workflow_name: str, *, viewer: int | None = None, system: bool = False
+    ) -> str:
         """Format recent workflow memory for a specific workflow as LLM context.
 
         Returns a summary of past runs: what goals were served, what worked,
@@ -167,7 +191,7 @@ class MemoryStore(ABC):
         ...
 
     @abstractmethod
-    async def get_stats(self) -> dict:
+    async def get_stats(self, *, viewer: int | None = None, system: bool = False) -> dict:
         """Return memory statistics."""
         ...
 
@@ -176,7 +200,9 @@ class MemoryStore(ABC):
     # =========================================================================
 
     @abstractmethod
-    async def get_entries_for_compaction(self, now: datetime) -> CompactionBatch:
+    async def get_entries_for_compaction(
+        self, now: datetime, *, viewer: int | None = None, system: bool = False
+    ) -> CompactionBatch:
         """Return entries whose current tier is staler than their age warrants.
 
         Only returns entries that have crossed a tier boundary:
@@ -232,7 +258,7 @@ class MemoryStore(ABC):
     # =========================================================================
 
     async def search_conceptual_memories(
-        self, goal: str, limit: int = 10
+        self, goal: str, limit: int = 10, *, viewer: int | None = None, system: bool = False
     ) -> list[ConceptualMemoryEntry]:
         """Return the conceptual memory entries most relevant to a goal, best first.
 
@@ -240,17 +266,21 @@ class MemoryStore(ABC):
         overlap with the goal. Backends with semantic search (Oracle vector
         embeddings) override this.
         """
-        entries = await self.get_conceptual_memories(limit=SEARCH_WINDOW)
+        entries = await self.get_conceptual_memories(
+            limit=SEARCH_WINDOW, viewer=viewer, system=system
+        )
         return keyword_rank(entries, _conceptual_text, goal, limit)
 
     async def search_workflow_memories(
-        self, goal: str, limit: int = 5
+        self, goal: str, limit: int = 5, *, viewer: int | None = None, system: bool = False
     ) -> list[WorkflowMemoryEntry]:
         """Return past workflow runs whose goals are most similar to ``goal``, best first.
 
         The default ranks the most recent runs by keyword overlap with the goal.
         """
-        entries = await self.get_recent_workflow_memories(limit=SEARCH_WINDOW)
+        entries = await self.get_recent_workflow_memories(
+            limit=SEARCH_WINDOW, viewer=viewer, system=system
+        )
         return keyword_rank(entries, lambda e: e.goal, goal, limit)
 
     # =========================================================================
@@ -266,16 +296,22 @@ class MemoryStore(ABC):
         ...
 
     @abstractmethod
-    async def get_recent_postmortems(self, limit: int = 50) -> list[PostmortemEntry]:
+    async def get_recent_postmortems(
+        self, limit: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[PostmortemEntry]:
         """Return the most recent postmortems, newest first."""
         ...
 
     @abstractmethod
-    async def get_postmortem_by_run_id(self, run_id: str) -> PostmortemEntry | None:
+    async def get_postmortem_by_run_id(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> PostmortemEntry | None:
         """Return the postmortem written for a run, or None."""
         ...
 
-    async def search_postmortems(self, goal: str, limit: int = 3) -> list[PostmortemEntry]:
+    async def search_postmortems(
+        self, goal: str, limit: int = 3, *, viewer: int | None = None, system: bool = False
+    ) -> list[PostmortemEntry]:
         """Return the postmortems most relevant to a goal, best first.
 
         The default ranks the most recent postmortems by keyword overlap with
@@ -286,7 +322,9 @@ class MemoryStore(ABC):
         keywords = set(search_keywords(goal)) if goal and goal.strip() else set()
         if not keywords:
             return []
-        entries = await self.get_recent_postmortems(limit=SEARCH_WINDOW)
+        entries = await self.get_recent_postmortems(
+            limit=SEARCH_WINDOW, viewer=viewer, system=system
+        )
         matching = [e for e in entries if keywords & _words(_postmortem_text(e))]
         return keyword_rank(matching, _postmortem_text, goal, limit)
 
@@ -440,32 +478,44 @@ class MetricsStore(ABC):
         ...
 
     @abstractmethod
-    async def update_rating(self, run_id: str, rating: int) -> None:
+    async def update_rating(
+        self, run_id: str, rating: int, *, viewer: int | None = None, system: bool = False
+    ) -> None:
         """Update the user rating for a run (1-5)."""
         ...
 
     @abstractmethod
-    async def get_run(self, run_id: str) -> WorkflowRun | None:
+    async def get_run(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowRun | None:
         """Get a specific run by ID."""
         ...
 
     @abstractmethod
-    async def get_stats(self, workflow_name: str) -> WorkflowStats:
+    async def get_stats(
+        self, workflow_name: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowStats:
         """Get aggregated stats for a workflow."""
         ...
 
     @abstractmethod
-    async def get_all_stats(self) -> list[WorkflowStats]:
+    async def get_all_stats(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowStats]:
         """Get stats for all workflows, ordered by total runs descending."""
         ...
 
     @abstractmethod
-    async def get_recent_runs(self, limit: int = 10) -> list[WorkflowRun]:
+    async def get_recent_runs(
+        self, limit: int = 10, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get the most recent workflow runs."""
         ...
 
     @abstractmethod
-    async def get_runs_since(self, cutoff: datetime, limit: int = 500) -> list[WorkflowRun]:
+    async def get_runs_since(
+        self, cutoff: datetime, limit: int = 500, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Get all workflow runs since the cutoff datetime, newest first.
 
         Args:
@@ -478,7 +528,14 @@ class MetricsStore(ABC):
         ...
 
     @abstractmethod
-    async def get_runs_for_workflow(self, workflow_name: str, limit: int = 10) -> list[WorkflowRun]:
+    async def get_runs_for_workflow(
+        self,
+        workflow_name: str,
+        limit: int = 10,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
+    ) -> list[WorkflowRun]:
         """Get recent runs for a specific workflow."""
         ...
 
@@ -491,7 +548,9 @@ class MetricsStore(ABC):
         workflow_name: str | None = None,
         success: bool | None = None,
         limit: int = SEARCH_RUNS_DEFAULT_LIMIT,
-        user_id: int | None = None,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[WorkflowRun]:
         """Search workflow runs with optional filters, newest first (F138).
 
@@ -503,16 +562,17 @@ class MetricsStore(ABC):
             workflow_name: Exact workflow name match.
             success: Only include runs with this success flag.
             limit: Maximum runs to return; clamped to SEARCH_RUNS_MAX_LIMIT.
-            user_id: Only include this user's runs. Backends that track ownership
-                fall back to the request's current user when omitted; the
-                single-user in-memory backend ignores it.
+            viewer: Only include this user's runs.
+            system: Search every user's runs, for the Zebra itself.
 
         Returns:
             Matching WorkflowRun objects, ordered by started_at descending.
         """
         ...
 
-    async def get_run_chain(self, run_id: str, max_depth: int = 50) -> list[WorkflowRun]:
+    async def get_run_chain(
+        self, run_id: str, max_depth: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowRun]:
         """Return the continuation chain ending at *run_id*, oldest first (F134).
 
         Walks ``extends_run_id`` back to the root run. Missing links end the
@@ -527,18 +587,18 @@ class MetricsStore(ABC):
         """
         chain: list[WorkflowRun] = []
         seen: set[str] = set()
-        current = await self.get_run(run_id)
+        current = await self.get_run(run_id, viewer=viewer, system=system)
         while current is not None and current.id not in seen and len(chain) < max_depth:
             chain.append(current)
             seen.add(current.id)
             if not current.extends_run_id:
                 break
-            current = await self.get_run(current.extends_run_id)
+            current = await self.get_run(current.extends_run_id, viewer=viewer, system=system)
         chain.reverse()
         return chain
 
     async def get_continuations_since(
-        self, cutoff: datetime, limit: int = 500
+        self, cutoff: datetime, limit: int = 500, *, viewer: int | None = None, system: bool = False
     ) -> list[WorkflowRun]:
         """Return runs started since *cutoff* that continue a previous run (F136).
 
@@ -549,11 +609,13 @@ class MetricsStore(ABC):
         Returns:
             Continuation runs (``extends_run_id`` set), newest first.
         """
-        runs = await self.get_runs_since(cutoff, limit=limit)
+        runs = await self.get_runs_since(cutoff, limit=limit, viewer=viewer, system=system)
         return [r for r in runs if r.extends_run_id]
 
     @abstractmethod
-    async def get_total_cost_since(self, since: datetime) -> float:
+    async def get_total_cost_since(
+        self, since: datetime, *, viewer: int | None = None, system: bool = False
+    ) -> float:
         """Return the total USD LLM spend since *since*: the spend ledger's sum (#206).
 
         Used by BudgetManager to calculate daily spend.
@@ -569,15 +631,16 @@ class MetricsStore(ABC):
         model: str = "",
         process_id: str | None = None,
         at: datetime | None = None,
+        user_id: int | None = None,
     ) -> None:
-        """Append one LLM call's spend to the ledger (#206).
+        """Append one LLM call's spend to the ledger (#206), for the goal's owner (#242).
 
         Every call made through ``get_llm(model, context)`` lands here, goal or not,
         so the budget counts each call exactly once. The default keeps no ledger.
         """
 
     async def get_spend_for_processes(
-        self, process_ids: list[str]
+        self, process_ids: list[str], *, viewer: int | None = None, system: bool = False
     ) -> tuple[float, int, int] | None:
         """Ledger totals ``(cost, input_tokens, output_tokens)`` for these processes (#206).
 
@@ -609,7 +672,9 @@ class MetricsStore(ABC):
         ...
 
     @abstractmethod
-    async def get_task_executions(self, run_id: str) -> list[TaskExecution]:
+    async def get_task_executions(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> list[TaskExecution]:
         """Get all task executions for a workflow run, ordered by execution_order."""
         ...
 
@@ -663,7 +728,9 @@ class ProfileStore(ABC):
         ...
 
     @abstractmethod
-    async def get_version(self, version_id: str) -> ValuesProfileVersion | None:
+    async def get_version(
+        self, version_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> ValuesProfileVersion | None:
         """Return a specific version by id, or None if not found."""
         ...
 
@@ -734,7 +801,9 @@ class PersonalKnowledgeStore(ABC):
         ...
 
     @abstractmethod
-    async def soft_delete_entry(self, entry_id: str) -> bool:
+    async def soft_delete_entry(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> bool:
         """Soft-delete a knowledge entry by setting its deleted_at timestamp.
 
         Deleted entries are excluded from active queries by default but
@@ -746,7 +815,9 @@ class PersonalKnowledgeStore(ABC):
         ...
 
     @abstractmethod
-    async def get_entry(self, entry_id: str) -> KnowledgeEntry | None:
+    async def get_entry(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> KnowledgeEntry | None:
         """Get a single entry by ID, or None if not found."""
         ...
 
@@ -848,6 +919,9 @@ class EthicsAuditStore(ABC):
         to_date: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[EthicsAuditEntry]:
         """Return audit entries, newest first, with optional filters.
 
@@ -862,7 +936,9 @@ class EthicsAuditStore(ABC):
         ...
 
     @abstractmethod
-    async def get(self, entry_id: str) -> EthicsAuditEntry | None:
+    async def get(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> EthicsAuditEntry | None:
         """Return a single entry by id, or None if not found."""
         ...
 
@@ -1046,7 +1122,13 @@ class TrustStore(ABC):
 
     @abstractmethod
     async def resolve_suggestion(
-        self, suggestion_id: str, approve: bool, resolved_by: str
+        self,
+        suggestion_id: str,
+        approve: bool,
+        resolved_by: str,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> TrustSuggestion:
         """Resolve a pending suggestion as a human decision.
 

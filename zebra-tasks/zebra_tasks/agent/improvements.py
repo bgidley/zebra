@@ -27,6 +27,7 @@ import httpx
 from zebra.core.models import TaskInstance, TaskResult
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
+from zebra_tasks.agent.user_context import maintenance_scope
 from zebra_tasks.llm.base import Message
 from zebra_tasks.llm.client import get_llm, model_for
 from zebra_tasks.llm.structured import LLMJSONError, complete_json
@@ -273,7 +274,9 @@ class ProposeZebraImprovementsAction(TaskAction):
             processes = []
             for definition_id in definition_ids:
                 processes += await context.store.list_processes(
-                    definition_id=definition_id, include_completed=True
+                    definition_id=definition_id,
+                    include_completed=True,
+                    **await maintenance_scope(context),
                 )
         except Exception as e:
             logger.warning("Improvement requests: could not list earlier requests: %s", e)

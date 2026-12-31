@@ -85,6 +85,12 @@ class ActionNotFoundError(ActionError):
     pass
 
 
+class ViewerRequiredError(StateError):
+    """Raised when a store read names neither a user nor ``system=True`` (#242)."""
+
+    pass
+
+
 class SerializationError(StateError):
     """Raised when properties or data cannot be serialized for storage.
 

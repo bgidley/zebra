@@ -266,7 +266,7 @@ def test_api_continue_queues_and_returns_202(user_a):
     fake.get_metrics.return_value = DjangoMetricsStore()
     fake.get_projects.return_value = InMemoryProjectStore()
     client = APIClient()
-    client.force_authenticate(user=user_a)
+    client.force_login(user_a)
 
     with (
         patch("zebra_agent_web.api.views.agent_engine", fake),

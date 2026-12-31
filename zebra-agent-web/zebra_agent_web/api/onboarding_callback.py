@@ -170,7 +170,8 @@ async def find_session(store: StateStore, digest: str) -> ProcessInstance | None
     process_id = cache.get(_CACHE_PREFIX + digest) or await _scan_running_sessions(digest)
     if not process_id:
         return None
-    process = await store.load_process(process_id)
+    # system: found by its secret session token, not by a user
+    process = await store.load_process(process_id, system=True)
     if process is None or process.state != ProcessState.RUNNING:
         return None
     props = process.properties or {}
@@ -383,7 +384,7 @@ async def _waiting_task_id(store: StateStore, process: ProcessInstance) -> str |
     definition = await store.load_definition(process.definition_id)
     if definition is None:
         return None
-    for task in await store.load_tasks_for_process(process.id):
+    for task in await store.load_tasks_for_process(process.id, system=True):
         task_def = definition.tasks.get(task.task_definition_id)
         props = (task_def.properties if task_def else None) or {}
         if task.state == TaskState.READY and props.get("external") == CALLBACK_EXTERNAL:
@@ -401,7 +402,7 @@ async def _claim_token(store: StateStore, process_id: str, digest: str) -> None:
     for _attempt in range(20):
         async with store.lock(process_id, owner, timeout_seconds=10) as acquired:
             if acquired:
-                process = await store.load_process(process_id)
+                process = await store.load_process(process_id, system=True)
                 props = (process.properties if process else None) or {}
                 if not _token_matches(props, digest) or not token_status(props).live:
                     raise CallbackError("This token is no longer valid.", 410)

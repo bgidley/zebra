@@ -78,6 +78,9 @@ class WorkflowEngine:
     - Synchronization/join points
     - Action execution
 
+    The engine runs every user's processes, so it reads the store with ``system=True``
+    (#242). Whoever hands it a process or task id checks first that the user may use it.
+
     Example:
         store = SQLiteStore("workflows.db")
         await store.initialize()
@@ -212,7 +215,9 @@ class WorkflowEngine:
                 f"Process {process_id} is {original.state.value}; only finished "
                 "processes can be replayed"
             )
-        start = replay.starting_properties(await self.store.load_process_events([process_id]))
+        start = replay.starting_properties(
+            await self.store.load_process_events([process_id], system=True)
+        )
         if start is None:
             raise replay.ReplayError(
                 f"Process {process_id} has no step history (it ran before step tracing)"
@@ -460,7 +465,7 @@ class WorkflowEngine:
         # Fail all non-terminal tasks
         terminal_task_states = {TaskState.COMPLETE, TaskState.FAILED}
         now = datetime.now(UTC)
-        tasks = await self.store.load_tasks_for_process(process_id)
+        tasks = await self.store.load_tasks_for_process(process_id, system=True)
         abandoned: list[str] = []
         for task in tasks:
             if task.state not in terminal_task_states:
@@ -492,11 +497,11 @@ class WorkflowEngine:
         await self._on_process_terminal(process)
         # Children a suspended task was waiting on are no longer wanted (#146), nor
         # is any other live child, e.g. one a still-running action spawned (#185).
-        for child in await self.store.list_child_processes(process_id):
+        for child in await self.store.list_child_processes(process_id, system=True):
             if child.state not in _TERMINAL_PROCESS_STATES and child.id not in abandoned:
                 abandoned.append(child.id)
         for child_id in abandoned:
-            child = await self.store.load_process(child_id)
+            child = await self.store.load_process(child_id, system=True)
             if child is None or child.state in _TERMINAL_PROCESS_STATES:
                 continue
             try:
@@ -552,7 +557,7 @@ class WorkflowEngine:
             await self._start_subflows(suspended_task_id)
         if process.id not in self._driving:
             for resumed_task_id in self._deferred.pop(process.id, []):
-                resumed = await self.store.load_task(resumed_task_id)
+                resumed = await self.store.load_task(resumed_task_id, system=True)
                 if resumed is not None and resumed.state == TaskState.READY:
                     await self.transition_task(resumed_task_id)
 
@@ -602,7 +607,7 @@ class WorkflowEngine:
 
             # Check if process is complete
             process = await self._load_process(process.id)
-            tasks = await self.store.load_tasks_for_process(process.id)
+            tasks = await self.store.load_tasks_for_process(process.id, system=True)
             active_tasks = [
                 t for t in tasks if t.state not in {TaskState.COMPLETE, TaskState.FAILED}
             ]
@@ -646,7 +651,9 @@ class WorkflowEngine:
             )
 
         waiting = task
-        known_task_ids = {t.id for t in await self.store.load_tasks_for_process(task.process_id)}
+        known_task_ids = {
+            t.id for t in await self.store.load_tasks_for_process(task.process_id, system=True)
+        }
 
         # Update task with result
         # Store full result as dict to preserve next_route for routing conditions
@@ -688,13 +695,13 @@ class WorkflowEngine:
         task on its process would strand the process: nothing re-routes it.
         """
         try:
-            stored = await self.store.load_task(task.id)
-            process = await self.store.load_process(task.process_id)
+            stored = await self.store.load_task(task.id, system=True)
+            process = await self.store.load_process(task.process_id, system=True)
             if stored is None or stored.state != TaskState.COMPLETE:
                 return
             if process is None or process.state in _TERMINAL_PROCESS_STATES:
                 return
-            tasks = await self.store.load_tasks_for_process(task.process_id)
+            tasks = await self.store.load_tasks_for_process(task.process_id, system=True)
             if any(t.id not in known_task_ids for t in tasks):
                 return
             await self.store.save_task(task)
@@ -774,7 +781,7 @@ class WorkflowEngine:
 
         # Handle sync tasks
         if task_def.synchronized and task.state == TaskState.AWAITING_SYNC:
-            active_tasks = await self.store.load_tasks_for_process(process.id)
+            active_tasks = await self.store.load_tasks_for_process(process.id, system=True)
             if self._task_sync.is_task_blocked(task, task_def, process, definition, active_tasks):
                 logger.info(f"Task {task.id} is blocked, waiting for sync")
                 return []
@@ -804,7 +811,7 @@ class WorkflowEngine:
         created_tasks = await self._run_routing(task, task_def, process, definition)
 
         # Check for sync tasks that might now be unblocked
-        active_tasks = await self.store.load_tasks_for_process(process.id)
+        active_tasks = await self.store.load_tasks_for_process(process.id, system=True)
         sync_task_ids = self._task_sync.get_potential_task_locks(task_def, definition)
 
         created_task_ids = {t.id for t in created_tasks}
@@ -864,14 +871,15 @@ class WorkflowEngine:
             try:
                 action = self.actions.get_action(task_def.action)
 
-                # Run construct if defined
-                await action.on_construct(task, context)
+                async with self.store.acting_for(process):
+                    # Run construct if defined
+                    await action.on_construct(task, context)
 
-                # Run main action
-                result = await action.run(task, context)
+                    # Run main action
+                    result = await action.run(task, context)
 
-                # Run destruct
-                await action.on_destruct(task, context)
+                    # Run destruct
+                    await action.on_destruct(task, context)
 
             except ActionNotFoundError:
                 result = TaskResult.fail(f"Action '{task_def.action}' not found")
@@ -887,7 +895,7 @@ class WorkflowEngine:
         # result would route on a dead process and saving the stale copy below
         # would revert it to RUNNING.
         # Or it may have been deleted (#361): saving would write part of it back.
-        current = await self.store.load_process(process.id)
+        current = await self.store.load_process(process.id, system=True)
         if current is None:
             logger.warning(
                 "Discarding result of task %s: process %s was deleted while it ran",
@@ -1007,7 +1015,7 @@ class WorkflowEngine:
             if routing.parallel:
                 foe = await self._create_foe(process, task.foe_id)
             elif foe_serial is None:
-                foe = await self.store.load_foe(task.foe_id)
+                foe = await self.store.load_foe(task.foe_id, system=True)
                 if foe is None:
                     foe = await self._create_foe(process, task.foe_id)
                 foe_serial = foe
@@ -1029,7 +1037,7 @@ class WorkflowEngine:
         """Create a new task instance."""
         # For sync tasks, check if one already exists
         if task_def.synchronized:
-            existing_tasks = await self.store.load_tasks_for_process(process.id)
+            existing_tasks = await self.store.load_tasks_for_process(process.id, system=True)
             for existing in existing_tasks:
                 if existing.task_definition_id == task_def.id:
                     logger.info(f"Reusing existing sync task {existing.id}")
@@ -1155,7 +1163,8 @@ class WorkflowEngine:
                 ),
                 extras=self.extras,
             )
-            await action.run(task, context)
+            async with self.store.acting_for(process):
+                await action.run(task, context)
         except Exception as e:
             logger.error(f"Error running process construct: {e}")
             raise ExecutionError(f"Process construct failed: {e}")
@@ -1186,7 +1195,8 @@ class WorkflowEngine:
                 task_definition=TaskDefinition(id="__process_destruct__", name="Process Destruct"),
                 extras=self.extras,
             )
-            await action.run(task, context)
+            async with self.store.acting_for(process):
+                await action.run(task, context)
         except Exception as e:
             logger.error(f"Error running process destruct: {e}")
             # Don't raise - process completion should still happen
@@ -1218,7 +1228,7 @@ class WorkflowEngine:
         if original_id not in self._recordings:
             original = await self._load_process(original_id)
             self._recordings[original_id] = replay.recorded_steps(
-                await self.store.load_process_events([original_id]),
+                await self.store.load_process_events([original_id], system=True),
                 await self._load_definition(original.definition_id),
             )
         return self._recordings[original_id]
@@ -1299,7 +1309,9 @@ class WorkflowEngine:
             if baseline is None and kind != ProcessEventKind.PROCESS_STARTED:
                 # Not journalled by this engine yet (e.g. after a restart): rebuild
                 # the properties as last recorded from the stored events.
-                states = journal.replay(await self.store.load_process_events([process.id]))
+                states = journal.replay(
+                    await self.store.load_process_events([process.id], system=True)
+                )
                 baseline = states[-1] if states else {}
             changed, removed = journal.property_diff(baseline or {}, process.properties)
             now = datetime.now(UTC)
@@ -1353,7 +1365,7 @@ class WorkflowEngine:
         """Build the ``context.subflow_results`` entries for a resumed task."""
         results: list[dict] = []
         for child_id in child_ids:
-            child = await self.store.load_process(child_id)
+            child = await self.store.load_process(child_id, system=True)
             if child is None:
                 results.append(
                     {
@@ -1394,18 +1406,18 @@ class WorkflowEngine:
 
         A child that cannot be started is failed, so the task still resumes.
         """
-        task = await self.store.load_task(task_id)
+        task = await self.store.load_task(task_id, system=True)
         if task is None or task.state != TaskState.AWAITING_SUBFLOW:
             return
         for child_id in task.properties.get(PENDING_SUBFLOWS_KEY, []):
-            child = await self.store.load_process(child_id)
+            child = await self.store.load_process(child_id, system=True)
             if child is None or child.state != ProcessState.CREATED:
                 continue
             try:
                 await self.start_process(child_id)
             except Exception as e:
                 logger.exception("Failed to start subflow %s of task %s", child_id, task_id)
-                child = await self.store.load_process(child_id)
+                child = await self.store.load_process(child_id, system=True)
                 if child is not None and child.state not in _TERMINAL_PROCESS_STATES:
                     await self.fail_process(child_id, f"Subflow failed to start: {e}")
         await self._resume_if_subflows_done(task_id)
@@ -1433,7 +1445,9 @@ class WorkflowEngine:
         """
         task_ids = [child.parent_task_id] if child.parent_task_id else []
         if child.parent_process_id:
-            for task in await self.store.load_tasks_for_process(child.parent_process_id):
+            for task in await self.store.load_tasks_for_process(
+                child.parent_process_id, system=True
+            ):
                 if (
                     task.state == TaskState.AWAITING_SUBFLOW
                     and task.id not in task_ids
@@ -1471,7 +1485,7 @@ class WorkflowEngine:
         if task.process_id in self._driving:
             self._deferred.setdefault(task.process_id, []).append(task.id)
             return
-        process = await self.store.load_process(task.process_id)
+        process = await self.store.load_process(task.process_id, system=True)
         if process is None or process.state != ProcessState.RUNNING:
             return
         await self.transition_task(task.id)
@@ -1483,7 +1497,7 @@ class WorkflowEngine:
         parent's lock serialises the move; while this engine drives the parent it
         already holds that lock, and re-acquiring would release it early.
         """
-        task = await self.store.load_task(task_id)
+        task = await self.store.load_task(task_id, system=True)
         if task is None or task.state != TaskState.AWAITING_SUBFLOW:
             return None
         if task.process_id in self._driving:
@@ -1497,11 +1511,11 @@ class WorkflowEngine:
             return await self._ready_if_children_done(task_id)
 
     async def _ready_if_children_done(self, task_id: str) -> TaskInstance | None:
-        task = await self.store.load_task(task_id)
+        task = await self.store.load_task(task_id, system=True)
         if task is None or task.state != TaskState.AWAITING_SUBFLOW:
             return None
         for child_id in task.properties.get(PENDING_SUBFLOWS_KEY, []):
-            child = await self.store.load_process(child_id)
+            child = await self.store.load_process(child_id, system=True)
             if child is not None and child.state not in _TERMINAL_PROCESS_STATES:
                 return None
         task = task.model_copy(update={"state": TaskState.READY, "updated_at": datetime.now(UTC)})
@@ -1511,14 +1525,14 @@ class WorkflowEngine:
 
     async def _reconcile_subflow_waits(self, process: ProcessInstance) -> None:
         """Recovery: start never-started children and resume finished waits."""
-        for task in await self.store.load_tasks_for_process(process.id):
+        for task in await self.store.load_tasks_for_process(process.id, system=True):
             if task.state == TaskState.AWAITING_SUBFLOW:
                 logger.info("Recovering suspended task %s", task.id)
                 await self._start_subflows(task.id)
 
     async def _process_pending_auto_tasks(self, process: ProcessInstance) -> None:
         """Process any pending auto tasks after resume."""
-        tasks = await self.store.load_tasks_for_process(process.id)
+        tasks = await self.store.load_tasks_for_process(process.id, system=True)
         definition = await self._load_definition(process.definition_id)
 
         for task in tasks:
@@ -1533,14 +1547,14 @@ class WorkflowEngine:
 
     async def _load_process(self, process_id: str) -> ProcessInstance:
         """Load a process instance, raising if not found."""
-        process = await self.store.load_process(process_id)
+        process = await self.store.load_process(process_id, system=True)
         if process is None:
             raise ProcessNotFoundError(f"Process {process_id} not found")
         return process
 
     async def _load_task(self, task_id: str) -> TaskInstance:
         """Load a task instance, raising if not found."""
-        task = await self.store.load_task(task_id)
+        task = await self.store.load_task(task_id, system=True)
         if task is None:
             raise TaskNotFoundError(f"Task {task_id} not found")
         return task
@@ -1565,8 +1579,8 @@ class WorkflowEngine:
         logger.debug(f"Reconciling FOEs for process {process.id}")
 
         # Load all FOEs and tasks for the process
-        foes = await self.store.load_foes_for_process(process.id)
-        tasks = await self.store.load_tasks_for_process(process.id)
+        foes = await self.store.load_foes_for_process(process.id, system=True)
+        tasks = await self.store.load_tasks_for_process(process.id, system=True)
 
         if not foes:
             return
@@ -1663,7 +1677,7 @@ class WorkflowEngine:
         logger.debug(f"Reconciling parallel branches for process {process.id}")
 
         definition = await self._load_definition(process.definition_id)
-        tasks = await self.store.load_tasks_for_process(process.id)
+        tasks = await self.store.load_tasks_for_process(process.id, system=True)
 
         # Find tasks that are outputs of parallel splits
         parallel_split_tasks = []
@@ -1747,7 +1761,7 @@ class WorkflowEngine:
             from zebra.core.sync import TaskSync
 
             task_sync = TaskSync()
-            active_tasks = await self.store.load_tasks_for_process(process.id)
+            active_tasks = await self.store.load_tasks_for_process(process.id, system=True)
 
             if task_sync.is_task_blocked(task, task_def, process, definition, active_tasks):
                 logger.debug(f"Sync task {task.id} is still blocked, waiting for parallel branches")
@@ -1772,7 +1786,7 @@ class WorkflowEngine:
         definition = await self._load_definition(process.definition_id)
         if replay.REPLAY_KEY in process.properties:
             return  # a replay runs no lifecycle actions (#207)
-        tasks = await self.store.load_tasks_for_process(process.id)
+        tasks = await self.store.load_tasks_for_process(process.id, system=True)
 
         # Check if construct action completed
         construct_tasks = [t for t in tasks if t.foe_id == "__process_construct__"]
@@ -1827,7 +1841,7 @@ class WorkflowEngine:
         logger.info("Starting recovery: checking for interrupted processes")
 
         # Get all processes that were running when interrupted
-        running_processes = await self.store.get_running_processes()
+        running_processes = await self.store.get_running_processes(system=True)
         resumed_processes: list[ProcessInstance] = []
 
         if not running_processes:
@@ -1869,7 +1883,9 @@ class WorkflowEngine:
                 await self._reconcile_process_lifecycle(process)
 
                 # Find any tasks that were stuck in RUNNING state
-                running_tasks = await self.store.get_running_tasks(process_id=process.id)
+                running_tasks = await self.store.get_running_tasks(
+                    process_id=process.id, system=True
+                )
 
                 if running_tasks:
                     logger.info(
@@ -1958,7 +1974,7 @@ class WorkflowEngine:
     async def get_process_status(self, process_id: str) -> dict:
         """Get detailed status of a process."""
         process = await self._load_process(process_id)
-        tasks = await self.store.load_tasks_for_process(process_id)
+        tasks = await self.store.load_tasks_for_process(process_id, system=True)
         definition = await self._load_definition(process.definition_id)
 
         return {
@@ -1984,5 +2000,5 @@ class WorkflowEngine:
 
     async def get_pending_tasks(self, process_id: str) -> list[TaskInstance]:
         """Get all tasks waiting for manual completion."""
-        tasks = await self.store.load_tasks_for_process(process_id)
+        tasks = await self.store.load_tasks_for_process(process_id, system=True)
         return [t for t in tasks if t.state == TaskState.READY]

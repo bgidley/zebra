@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from zebra.core.models import ProcessDefinition, ProcessInstance, TaskDefinition, TaskInstance
+from zebra.storage.memory import InMemoryStore
 from zebra.tasks.base import ExecutionContext
 from zebra_agent.memory import PostmortemEntry
 from zebra_agent.storage.memory import InMemoryMemoryStore
@@ -34,7 +35,7 @@ def _context(properties: dict, memory=None) -> ExecutionContext:
     process = ProcessInstance(id="p1", definition_id="loop", properties=properties)
     return ExecutionContext(
         engine=MagicMock(),
-        store=MagicMock(),
+        store=InMemoryStore(),
         process=process,
         process_definition=_DEF,
         task_definition=_DEF.tasks["t"],
@@ -154,7 +155,9 @@ class TestWritePostmortem:
 
     async def test_one_postmortem_per_run(self):
         memory = InMemoryMemoryStore()
-        await memory.add_postmortem(_entry("earlier", "earlier lesson", run_id="run-1"))
+        earlier = _entry("earlier", "earlier lesson", run_id="run-1")
+        earlier.user_id = 7
+        await memory.add_postmortem(earlier)
 
         with patch("zebra_tasks.agent.postmortem.get_llm") as get_llm_mock:
             result = await WritePostmortemAction().run(

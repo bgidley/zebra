@@ -21,6 +21,8 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from django.db.models import Q
 
+from zebra_agent_web.scoping import resolve_viewer, visible_to
+
 logger = logging.getLogger(__name__)
 
 NOT_CONTINUATION = "not_continuation"
@@ -165,15 +167,17 @@ def _same(a: Thought, b: Thought) -> bool:
 
 
 @sync_to_async(thread_sensitive=False)
-def _recent_root_process_rows(limit: int, user_id: int | None) -> list[tuple]:
+def _recent_root_process_rows(limit: int, viewer: int | None) -> list[tuple]:
     from zebra_agent_web.api.models import ProcessInstanceModel
 
     queryset = ProcessInstanceModel.objects.filter(
         Q(parent_process_id__isnull=True) | Q(parent_process_id="")
     )
-    if user_id is not None:
-        queryset = queryset.filter(user_id=user_id)
-    return list(queryset.order_by("-updated_at").values_list("properties", "updated_at")[:limit])
+    return list(
+        visible_to(queryset, viewer)
+        .order_by("-updated_at")
+        .values_list("properties", "updated_at")[:limit]
+    )
 
 
 async def recent_thoughts(limit: int = 6, scan: int = 25) -> list[FeedThought]:
@@ -186,9 +190,8 @@ async def recent_thoughts(limit: int = 6, scan: int = 25) -> list[FeedThought]:
         limit: Maximum thoughts to return.
         scan: How many recent root processes to look at.
     """
-    from zebra_agent_web.middleware import get_current_user_id
-
-    rows = await _recent_root_process_rows(scan, get_current_user_id())
+    viewer = resolve_viewer(None, False, "recent_thoughts")
+    rows = await _recent_root_process_rows(scan, viewer)
     feed: list[FeedThought] = []
     for raw, updated_at in rows:
         try:

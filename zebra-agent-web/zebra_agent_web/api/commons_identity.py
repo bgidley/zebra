@@ -84,8 +84,8 @@ def configured_owner_username() -> str:
     return (configured or "").strip()
 
 
-@sync_to_async(thread_sensitive=False)
-def _owner_id() -> int | None:
+def owner_id_sync() -> int | None:
+    """``get_owner_id`` for sync ORM code."""
     state, _ = SystemStateModel.objects.get_or_create(pk=1)
     username = configured_owner_username()
     if username:
@@ -110,6 +110,9 @@ def _owner_id() -> int | None:
     state.commons_owner_user_id = first.id
     state.save(update_fields=["commons_owner_user_id"])
     return first.id
+
+
+_owner_id = sync_to_async(owner_id_sync, thread_sensitive=False)
 
 
 async def get_owner_id() -> int | None:

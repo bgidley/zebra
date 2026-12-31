@@ -65,7 +65,7 @@ tasks:
     )
 
     # Process should still be in CREATED state because budget is exhausted
-    updated_process = await workflow_engine.store.load_process(process.id)
+    updated_process = await workflow_engine.store.load_process(process.id, system=True)
     assert updated_process.state == ProcessState.CREATED
 
     # Check the logs for the warning
@@ -82,5 +82,5 @@ tasks:
     )
 
     # Process should be complete now
-    updated_process = await workflow_engine.store.load_process(process.id)
+    updated_process = await workflow_engine.store.load_process(process.id, system=True)
     assert updated_process.state == ProcessState.COMPLETE

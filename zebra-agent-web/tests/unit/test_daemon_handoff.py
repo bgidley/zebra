@@ -113,11 +113,13 @@ async def test_human_task_does_not_block_next_goal(engine, budget_manager):
     with _halted(False), _daemon_log() as log:
         await _tick_once(engine, budget_manager, tracker)
         assert "[daemon:await]" in log.getvalue()
-        assert (await engine.store.load_process(waiting.id)).state == ProcessState.RUNNING
+        assert (
+            await engine.store.load_process(waiting.id, system=True)
+        ).state == ProcessState.RUNNING
 
         # Next tick is free to run the next queued goal to completion
         await _tick_once(engine, budget_manager, tracker)
-        assert (await engine.store.load_process(nxt.id)).state == ProcessState.COMPLETE
+        assert (await engine.store.load_process(nxt.id, system=True)).state == ProcessState.COMPLETE
 
         # The human answers; the following tick records the parked goal's outcome once
         pending = await engine.get_pending_tasks(waiting.id)
@@ -155,7 +157,7 @@ async def test_kill_switch_cancels_executing_goal(engine, budget_manager):
         await _tick_once(engine, budget_manager, tracker, scheduler=scheduler)
 
     scheduler.pick_next.assert_not_called()
-    stored = await engine.store.load_process(blocking.id)
+    stored = await engine.store.load_process(blocking.id, system=True)
     assert stored.state == ProcessState.FAILED
     assert stored.properties["__error__"] == "Kill switch activated"
 
@@ -167,6 +169,6 @@ async def test_kill_switch_mid_flight_cancels_picked_goal(engine, budget_manager
     with patch("zebra_agent_web.api.kill_switch.is_halted", new=halted):
         await _tick_once(engine, budget_manager, GoalTracker(engine))
 
-    stored = await engine.store.load_process(blocking.id)
+    stored = await engine.store.load_process(blocking.id, system=True)
     assert stored.state == ProcessState.FAILED
     assert stored.properties["__error__"] == "Kill switch activated"

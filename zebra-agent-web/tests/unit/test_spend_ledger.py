@@ -20,7 +20,7 @@ async def test_budget_sums_the_ledger_from_the_reset_instant():
     await store.record_llm_spend(cost=0.012345678, input_tokens=10, output_tokens=5, model="a/b")
     await store.record_llm_spend(cost=0.25, process_id="p1")
 
-    assert await store.get_total_cost_since(reset) == pytest.approx(0.362345678)
+    assert await store.get_total_cost_since(reset, system=True) == pytest.approx(0.362345678)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -33,12 +33,12 @@ async def test_spend_for_processes_and_run_totals():
         id="run-1", workflow_name="W", goal="g", started_at=datetime.now(UTC), cost=0
     )
 
-    totals = await store.get_spend_for_processes(["root", "kid"])
+    totals = await store.get_spend_for_processes(["root", "kid"], system=True)
     assert totals[0] == pytest.approx(0.038) and totals[1:] == (140, 24)
     assert await store.update_run_totals("run-1", cost=0.038, input_tokens=140, output_tokens=24)
     assert not await store.update_run_totals("no-such-run", cost=1.0)
 
-    run = await store.get_run("run-1")
+    run = await store.get_run("run-1", system=True)
     assert run.cost == pytest.approx(0.038)
     assert (run.input_tokens, run.output_tokens, run.tokens_used) == (140, 24, 164)
 
@@ -57,6 +57,6 @@ async def test_daemon_records_a_finished_goals_full_spend():
 
     await daemon._record_finished(process, engine, None)
 
-    run = await metrics.get_run("run-2")
+    run = await metrics.get_run("run-2", system=True)
     assert run.cost == pytest.approx(0.03)
     assert run.tokens_used == 120

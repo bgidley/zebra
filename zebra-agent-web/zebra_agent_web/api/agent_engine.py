@@ -195,8 +195,14 @@ async def _do_init() -> None:
     library_path = Path(agent_settings["LIBRARY_PATH"]).expanduser()
     logger.info(f"Initializing workflow library at {library_path}")
     from zebra_agent_web.api.commons_owner import resolve_commons_owner
+    from zebra_agent_web.middleware import get_current_user_id
 
-    _library = WorkflowLibrary(library_path, _metrics, owner_resolver=resolve_commons_owner)
+    _library = WorkflowLibrary(
+        library_path,
+        _metrics,
+        owner_resolver=resolve_commons_owner,
+        stats_viewer=get_current_user_id,
+    )
     _library.ensure_initialized()
     await _library.refresh_owner()
 

@@ -20,7 +20,7 @@ from zebra.core.models import (
     TaskInstance,
     TaskState,
 )
-from zebra.storage.base import StateStore
+from zebra.storage.base import StateStore, scoped_read
 
 
 def _serialize_json(data: Any, context: str) -> str:
@@ -267,6 +267,7 @@ class PostgreSQLStore(StateStore):
             process.completed_at,
         )
 
+    @scoped_read
     async def load_process(self, process_id: str) -> ProcessInstance | None:
         """Load a process instance by ID. Returns None if not found."""
         pool = self._ensure_pool()
@@ -275,6 +276,7 @@ class PostgreSQLStore(StateStore):
             return None
         return self._row_to_process(row)
 
+    @scoped_read
     async def list_processes(
         self, definition_id: str | None = None, include_completed: bool = False
     ) -> list[ProcessInstance]:
@@ -307,6 +309,7 @@ class PostgreSQLStore(StateStore):
         result = await pool.execute("DELETE FROM process_instances WHERE id = $1", process_id)
         return int(result.split()[-1]) > 0
 
+    @scoped_read
     async def get_running_processes(self) -> list[ProcessInstance]:
         """Get all processes in RUNNING state (excluding PAUSED)."""
         pool = self._ensure_pool()
@@ -320,6 +323,7 @@ class PostgreSQLStore(StateStore):
         )
         return [self._row_to_process(row) for row in rows]
 
+    @scoped_read
     async def get_processes_by_state(
         self,
         state: ProcessState,
@@ -347,6 +351,7 @@ class PostgreSQLStore(StateStore):
             )
         return [self._row_to_process(row) for row in rows]
 
+    @scoped_read
     async def list_child_processes(self, parent_process_id: str) -> list[ProcessInstance]:
         pool = self._ensure_pool()
         rows = await pool.fetch(
@@ -407,6 +412,7 @@ class PostgreSQLStore(StateStore):
             task.completed_at,
         )
 
+    @scoped_read
     async def load_task(self, task_id: str) -> TaskInstance | None:
         """Load a task instance by ID. Returns None if not found."""
         pool = self._ensure_pool()
@@ -415,6 +421,7 @@ class PostgreSQLStore(StateStore):
             return None
         return self._row_to_task(row)
 
+    @scoped_read
     async def load_tasks_for_process(self, process_id: str) -> list[TaskInstance]:
         """Load all task instances for a process."""
         pool = self._ensure_pool()
@@ -430,6 +437,7 @@ class PostgreSQLStore(StateStore):
         result = await pool.execute("DELETE FROM task_instances WHERE id = $1", task_id)
         return int(result.split()[-1]) > 0
 
+    @scoped_read
     async def get_running_tasks(self, process_id: str | None = None) -> list[TaskInstance]:
         """Get all tasks in RUNNING state, optionally filtered by process_id."""
         pool = self._ensure_pool()
@@ -487,6 +495,7 @@ class PostgreSQLStore(StateStore):
             foe.created_at,
         )
 
+    @scoped_read
     async def load_foe(self, foe_id: str) -> FlowOfExecution | None:
         """Load a flow of execution by ID. Returns None if not found."""
         pool = self._ensure_pool()
@@ -500,6 +509,7 @@ class PostgreSQLStore(StateStore):
             created_at=row["created_at"],
         )
 
+    @scoped_read
     async def load_foes_for_process(self, process_id: str) -> list[FlowOfExecution]:
         """Load all FOEs for a process."""
         pool = self._ensure_pool()
@@ -549,6 +559,7 @@ class PostgreSQLStore(StateStore):
             event.next_route,
         )
 
+    @scoped_read
     async def load_process_events(self, process_ids: list[str]) -> list[ProcessEvent]:
         if not process_ids:
             return []

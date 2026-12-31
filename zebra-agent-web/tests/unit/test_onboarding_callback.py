@@ -599,8 +599,8 @@ async def test_two_concurrent_callbacks_complete_once(monkeypatch):
     # the token unused
     real_load = engine.store.load_process
 
-    async def slow_load(process_id):
-        loaded = await real_load(process_id)
+    async def slow_load(process_id, **who):
+        loaded = await real_load(process_id, **who)
         await asyncio.sleep(0.02)
         return loaded.model_copy(deep=True) if loaded else loaded
 
@@ -613,5 +613,5 @@ async def test_two_concurrent_callbacks_complete_once(monkeypatch):
     refused = [r for r in results if isinstance(r, cb.CallbackError)]
     assert len(ok) == 1 and len(refused) == 1, results
     assert refused[0].status in (409, 410)
-    process = await engine.store.load_process(process.id)
+    process = await engine.store.load_process(process.id, system=True)
     assert process.properties[cb.USED_KEY] is True

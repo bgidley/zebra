@@ -80,7 +80,7 @@ async def test_get_run_is_scoped_to_current_user(user_a, user_b):
     with _AsUser(user_b):
         assert (await store.get_run("f116-b-run")).id == "f116-b-run"
     # Daemon / system paths (no user) stay unfiltered
-    assert (await store.get_run("f116-b-run")).id == "f116-b-run"
+    assert (await store.get_run("f116-b-run", system=True)).id == "f116-b-run"
 
 
 @pytest.mark.django_db(transaction=True)

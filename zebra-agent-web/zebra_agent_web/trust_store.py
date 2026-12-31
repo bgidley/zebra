@@ -26,6 +26,7 @@ from zebra_agent.storage.trust import (
 )
 
 from zebra_agent_web.locking import first_for_update
+from zebra_agent_web.scoping import resolve_viewer, visible_to
 
 logger = logging.getLogger(__name__)
 
@@ -250,8 +251,16 @@ class DjangoTrustStore(TrustStore):
         return await _query()
 
     async def resolve_suggestion(
-        self, suggestion_id: str, approve: bool, resolved_by: str
+        self,
+        suggestion_id: str,
+        approve: bool,
+        resolved_by: str,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> TrustSuggestion:
+        viewer = resolve_viewer(viewer, system, "trust.resolve_suggestion")
+
         @sync_to_async(thread_sensitive=False)
         def _resolve() -> TrustSuggestion:
             from django.db import transaction
@@ -260,7 +269,9 @@ class DjangoTrustStore(TrustStore):
             from zebra_agent_web.api.models import TrustSuggestionModel
 
             with transaction.atomic():
-                row = first_for_update(TrustSuggestionModel.objects.filter(id=suggestion_id))
+                row = first_for_update(
+                    visible_to(TrustSuggestionModel.objects.filter(id=suggestion_id), viewer)
+                )
                 if row is None:
                     raise ValueError(f"Unknown trust suggestion {suggestion_id!r}")
                 if row.status != SUGGESTION_PENDING:

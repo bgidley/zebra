@@ -118,7 +118,7 @@ async def test_run_totals_fall_back_without_a_ledger():
     """A store with no ledger: root cost plus the goal workflow's reported cost."""
 
     class NoLedger(InMemoryMetricsStore):
-        async def get_spend_for_processes(self, process_ids):
+        async def get_spend_for_processes(self, process_ids, **_who):
             return None
 
     metrics = NoLedger()

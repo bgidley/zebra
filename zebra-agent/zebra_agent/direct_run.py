@@ -79,12 +79,14 @@ async def run_named_workflow(
     except LaunchRefused as e:
         raise DirectRunError(f"Launch of '{name}' refused: {e}") from e
     await engine.start_process_with_timeout(process.id, timeout)
-    return await workflow_status(engine, process.id)
+    return await workflow_status(engine, process.id, system=True)
 
 
-async def workflow_status(engine: WorkflowEngine, process_id: str) -> dict[str, Any]:
-    """Report the state of a directly-run process."""
-    process = await engine.store.load_process(process_id)
+async def workflow_status(
+    engine: WorkflowEngine, process_id: str, *, viewer: int | None = None, system: bool = False
+) -> dict[str, Any]:
+    """Report the state of a directly-run process, if *viewer* may see it."""
+    process = await engine.store.load_process(process_id, viewer=viewer, system=system)
     if process is None:
         return {"status": "failed", "process_id": process_id, "error": "No such process"}
 

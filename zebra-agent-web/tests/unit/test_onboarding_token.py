@@ -55,7 +55,7 @@ async def test_load_session_needs_the_matching_nonce(onboarding_env):
     assert await ob.load_session(engine.store, ob.make_token(process.id, "other")) is None
     assert await ob.load_session(engine.store, ob.make_token("no-such-process", nonce)) is None
     # The process holds the hash, never the nonce or the token
-    stored = (await engine.store.load_process(process.id)).properties
+    stored = (await engine.store.load_process(process.id, system=True)).properties
     assert stored[ob.NONCE_KEY] == ob.nonce_hash(nonce)
     assert nonce not in str(stored)
 

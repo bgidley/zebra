@@ -19,6 +19,7 @@ from django.db import IntegrityError, transaction
 from zebra_agent.storage.interfaces import CompactionBatch, MemoryStore, format_conceptual_context
 
 from zebra_agent_web.middleware import get_current_user_id
+from zebra_agent_web.scoping import resolve_viewer, visible_sql, visible_to
 
 if TYPE_CHECKING:
     from zebra_agent.memory import ConceptualMemoryEntry, PostmortemEntry, WorkflowMemoryEntry
@@ -26,17 +27,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _nearest_ids(table: str, goal: str, limit: int) -> list[str] | None:
-    """Ids nearest to ``goal`` for the current user, or None to use the fallback (#169)."""
+def _nearest_ids(table: str, goal: str, limit: int, viewer: int | None) -> list[str] | None:
+    """Ids nearest to ``goal`` among what *viewer* may see, or None to use the fallback (#169)."""
     from zebra_agent_web import embeddings
 
     if not goal or not goal.strip() or not embeddings.vector_search_ready():
         return None
-    uid = get_current_user_id()
-    # Bind names must not be Oracle reserved words (UID → ORA-01745).
-    where, params = (
-        ("t.user_id = %(owner_id)s", {"owner_id": uid}) if uid is not None else ("", None)
-    )
+    where, params = visible_sql(viewer)
     try:
         return embeddings.nearest_ids(table, goal, limit, where=where, params=params)
     except Exception as e:  # noqa: BLE001 - retrieval must degrade, not fail the goal
@@ -62,6 +59,7 @@ def _to_workflow_entry(m) -> WorkflowMemoryEntry:  # type: ignore[no-untyped-def
         run_id=m.run_id,
         model=m.model,
         tier=m.tier,
+        user_id=m.user_id,
     )
 
 
@@ -76,6 +74,7 @@ def _to_conceptual_entry(m) -> ConceptualMemoryEntry:  # type: ignore[no-untyped
         last_updated=m.last_updated,
         tokens=m.tokens,
         tier=m.tier,
+        user_id=m.user_id,
     )
 
 
@@ -132,8 +131,8 @@ class DjangoMemoryStore(MemoryStore):
         def _add():
             from zebra_agent_web.api.models import WorkflowMemoryModel, WorkflowRunModel
 
-            # Resolve user_id: request context first, then look up from run record
-            user_id = get_current_user_id()
+            # The entry's owner, else the request user, else the run's.
+            user_id = entry.user_id if entry.user_id is not None else get_current_user_id()
             if user_id is None and entry.run_id:
                 try:
                     run_model = WorkflowRunModel.objects.get(id=entry.run_id)
@@ -164,9 +163,15 @@ class DjangoMemoryStore(MemoryStore):
         await _add()
 
     async def get_workflow_memories(
-        self, workflow_name: str, limit: int = 10
+        self,
+        workflow_name: str,
+        limit: int = 10,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[WorkflowMemoryEntry]:
         """Get recent memory entries for a specific workflow, newest first."""
+        viewer = resolve_viewer(viewer, system, "memory.get_workflow_memories")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -174,16 +179,17 @@ class DjangoMemoryStore(MemoryStore):
             from zebra_agent_web.api.models import WorkflowMemoryModel
 
             qs = WorkflowMemoryModel.objects.filter(workflow_name=workflow_name)
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             qs = qs.order_by("-timestamp")[:limit]
             return [_to_workflow_entry(m) for m in qs]
 
         return await _get()
 
-    async def get_recent_workflow_memories(self, limit: int = 20) -> list[WorkflowMemoryEntry]:
+    async def get_recent_workflow_memories(
+        self, limit: int = 20, *, viewer: int | None = None, system: bool = False
+    ) -> list[WorkflowMemoryEntry]:
         """Get the most recent workflow memory entries across all workflows."""
+        viewer = resolve_viewer(viewer, system, "memory.get_recent_workflow_memories")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -191,38 +197,42 @@ class DjangoMemoryStore(MemoryStore):
             from zebra_agent_web.api.models import WorkflowMemoryModel
 
             qs = WorkflowMemoryModel.objects.all()
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             qs = qs.order_by("-timestamp")[:limit]
             return [_to_workflow_entry(m) for m in qs]
 
         return await _get()
 
-    async def update_user_feedback(self, run_id: str, feedback: str) -> bool:
+    async def update_user_feedback(
+        self, run_id: str, feedback: str, *, viewer: int | None = None, system: bool = False
+    ) -> bool:
         """Update user feedback on the workflow memory entry for a run."""
+        viewer = resolve_viewer(viewer, system, "memory.update_user_feedback")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _update():
             from zebra_agent_web.api.models import WorkflowMemoryModel
 
-            updated = WorkflowMemoryModel.objects.filter(run_id=run_id).update(
+            updated = visible_to(WorkflowMemoryModel.objects.filter(run_id=run_id), viewer).update(
                 user_feedback=feedback
             )
             return updated > 0
 
         return await _update()
 
-    async def get_workflow_memory_by_run_id(self, run_id: str) -> WorkflowMemoryEntry | None:
+    async def get_workflow_memory_by_run_id(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> WorkflowMemoryEntry | None:
         """Return the workflow memory entry for a specific run, or None if not found."""
+        viewer = resolve_viewer(viewer, system, "memory.get_workflow_memory_by_run_id")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             from zebra_agent_web.api.models import WorkflowMemoryModel
 
-            m = WorkflowMemoryModel.objects.filter(run_id=run_id).first()
+            m = visible_to(WorkflowMemoryModel.objects.filter(run_id=run_id), viewer).first()
             if m is None:
                 return None
             return _to_workflow_entry(m)
@@ -233,8 +243,11 @@ class DjangoMemoryStore(MemoryStore):
     # Conceptual Memory (Compact goal-pattern index)
     # =========================================================================
 
-    async def get_conceptual_memories(self, limit: int = 50) -> list[ConceptualMemoryEntry]:
+    async def get_conceptual_memories(
+        self, limit: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[ConceptualMemoryEntry]:
         """Get all conceptual memory entries, most recently updated first."""
+        viewer = resolve_viewer(viewer, system, "memory.get_conceptual_memories")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -242,9 +255,7 @@ class DjangoMemoryStore(MemoryStore):
             from zebra_agent_web.api.models import ConceptualMemoryModel
 
             qs = ConceptualMemoryModel.objects.all()
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             qs = qs.order_by("-last_updated")[:limit]
             return [_to_conceptual_entry(m) for m in qs]
 
@@ -258,30 +269,34 @@ class DjangoMemoryStore(MemoryStore):
         def _save():
             from zebra_agent_web.api.models import ConceptualMemoryModel
 
+            values = {
+                "concept": entry.concept,
+                "recommended_workflows": entry.recommended_workflows,
+                "anti_patterns": entry.anti_patterns,
+                "last_updated": entry.last_updated,
+                "tokens": entry.tokens,
+                "tier": entry.tier,
+            }
+            owner = entry.user_id if entry.user_id is not None else get_current_user_id()
+            # An update never changes whose memory it is (#242).
             ConceptualMemoryModel.objects.update_or_create(
-                id=entry.id,
-                defaults={
-                    "concept": entry.concept,
-                    "recommended_workflows": entry.recommended_workflows,
-                    "anti_patterns": entry.anti_patterns,
-                    "last_updated": entry.last_updated,
-                    "tokens": entry.tokens,
-                    "tier": entry.tier,
-                    "user_id": get_current_user_id(),
-                },
+                id=entry.id, defaults=values, create_defaults={**values, "user_id": owner}
             )
 
         await _save()
 
-    async def clear_conceptual_memories(self) -> None:
-        """Remove all conceptual memory entries."""
+    async def clear_conceptual_memories(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> None:
+        """Remove the conceptual memories the viewer may see; ``system=True`` removes all."""
+        viewer = resolve_viewer(viewer, system, "memory.clear_conceptual_memories")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _clear():
             from zebra_agent_web.api.models import ConceptualMemoryModel
 
-            ConceptualMemoryModel.objects.all().delete()
+            visible_to(ConceptualMemoryModel.objects.all(), viewer).delete()
 
         await _clear()
 
@@ -290,51 +305,60 @@ class DjangoMemoryStore(MemoryStore):
     # =========================================================================
 
     async def search_conceptual_memories(
-        self, goal: str, limit: int = 10
+        self, goal: str, limit: int = 10, *, viewer: int | None = None, system: bool = False
     ) -> list[ConceptualMemoryEntry]:
         """Conceptual memories nearest to the goal by in-database embedding (Oracle).
 
         Falls back to keyword ranking when vector search is unavailable or fails.
         """
+        viewer = resolve_viewer(viewer, system, "memory.search_conceptual_memories")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _search():
             from zebra_agent_web.api.models import ConceptualMemoryModel
 
-            ids = _nearest_ids("zebra_conceptual_memories", goal, limit)
+            ids = _nearest_ids("zebra_conceptual_memories", goal, limit, viewer)
             if ids is None:
                 return None
-            rows = {m.id: m for m in ConceptualMemoryModel.objects.filter(id__in=ids)}
+            rows = {
+                m.id: m
+                for m in visible_to(ConceptualMemoryModel.objects.filter(id__in=ids), viewer)
+            }
             return [_to_conceptual_entry(rows[i]) for i in ids if i in rows]
 
         found = await _search()
         if found is None:
-            return await super().search_conceptual_memories(goal, limit)
+            return await super().search_conceptual_memories(
+                goal, limit, viewer=viewer, system=system
+            )
         return found
 
     async def search_workflow_memories(
-        self, goal: str, limit: int = 5
+        self, goal: str, limit: int = 5, *, viewer: int | None = None, system: bool = False
     ) -> list[WorkflowMemoryEntry]:
         """Past runs whose goals are nearest to this goal by embedding (Oracle).
 
         Falls back to keyword ranking when vector search is unavailable or fails.
         """
+        viewer = resolve_viewer(viewer, system, "memory.search_workflow_memories")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _search():
             from zebra_agent_web.api.models import WorkflowMemoryModel
 
-            ids = _nearest_ids("zebra_workflow_memories", goal, limit)
+            ids = _nearest_ids("zebra_workflow_memories", goal, limit, viewer)
             if ids is None:
                 return None
-            rows = {m.id: m for m in WorkflowMemoryModel.objects.filter(id__in=ids)}
+            rows = {
+                m.id: m for m in visible_to(WorkflowMemoryModel.objects.filter(id__in=ids), viewer)
+            }
             return [_to_workflow_entry(rows[i]) for i in ids if i in rows]
 
         found = await _search()
         if found is None:
-            return await super().search_workflow_memories(goal, limit)
+            return await super().search_workflow_memories(goal, limit, viewer=viewer, system=system)
         return found
 
     # =========================================================================
@@ -384,8 +408,11 @@ class DjangoMemoryStore(MemoryStore):
 
         await _add()
 
-    async def get_recent_postmortems(self, limit: int = 50) -> list[PostmortemEntry]:
+    async def get_recent_postmortems(
+        self, limit: int = 50, *, viewer: int | None = None, system: bool = False
+    ) -> list[PostmortemEntry]:
         """Return the current user's most recent postmortems, newest first."""
+        viewer = resolve_viewer(viewer, system, "memory.get_recent_postmortems")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -393,61 +420,73 @@ class DjangoMemoryStore(MemoryStore):
             from zebra_agent_web.api.models import PostmortemModel
 
             qs = PostmortemModel.objects.all()
-            uid = get_current_user_id()
-            if uid is not None:
-                qs = qs.filter(user_id=uid)
+            qs = visible_to(qs, viewer)
             return [_to_postmortem(m) for m in qs.order_by("-timestamp")[:limit]]
 
         return await _get()
 
-    async def get_postmortem_by_run_id(self, run_id: str) -> PostmortemEntry | None:
+    async def get_postmortem_by_run_id(
+        self, run_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> PostmortemEntry | None:
         """Return the postmortem written for a run, or None."""
+        viewer = resolve_viewer(viewer, system, "memory.get_postmortem_by_run_id")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _get():
             from zebra_agent_web.api.models import PostmortemModel
 
-            m = PostmortemModel.objects.filter(run_id=run_id).first()
+            m = visible_to(PostmortemModel.objects.filter(run_id=run_id), viewer).first()
             return _to_postmortem(m) if m is not None else None
 
         return await _get()
 
-    async def search_postmortems(self, goal: str, limit: int = 3) -> list[PostmortemEntry]:
+    async def search_postmortems(
+        self, goal: str, limit: int = 3, *, viewer: int | None = None, system: bool = False
+    ) -> list[PostmortemEntry]:
         """Postmortems whose goals are nearest to this goal by embedding (Oracle).
 
         Falls back to keyword matching when vector search is unavailable or fails.
         """
+        viewer = resolve_viewer(viewer, system, "memory.search_postmortems")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
         def _search():
             from zebra_agent_web.api.models import PostmortemModel
 
-            ids = _nearest_ids("zebra_postmortems", goal, limit)
+            ids = _nearest_ids("zebra_postmortems", goal, limit, viewer)
             if ids is None:
                 return None
-            rows = {m.id: m for m in PostmortemModel.objects.filter(id__in=ids)}
+            rows = {m.id: m for m in visible_to(PostmortemModel.objects.filter(id__in=ids), viewer)}
             return [_to_postmortem(rows[i]) for i in ids if i in rows]
 
         found = await _search()
         if found is None:
-            return await super().search_postmortems(goal, limit)
+            return await super().search_postmortems(goal, limit, viewer=viewer, system=system)
         return found
 
     # =========================================================================
     # Context Generation
     # =========================================================================
 
-    async def get_conceptual_context_for_llm(self) -> str:
+    async def get_conceptual_context_for_llm(
+        self, *, viewer: int | None = None, system: bool = False
+    ) -> str:
         """Format conceptual memory as a context string for the LLM."""
         await self._ensure_initialized()
-        return format_conceptual_context(await self.get_conceptual_memories())
+        return format_conceptual_context(
+            await self.get_conceptual_memories(viewer=viewer, system=system)
+        )
 
-    async def get_workflow_context_for_llm(self, workflow_name: str) -> str:
+    async def get_workflow_context_for_llm(
+        self, workflow_name: str, *, viewer: int | None = None, system: bool = False
+    ) -> str:
         """Format recent workflow memory for a specific workflow as LLM context."""
         await self._ensure_initialized()
-        entries = await self.get_workflow_memories(workflow_name, limit=5)
+        entries = await self.get_workflow_memories(
+            workflow_name, limit=5, viewer=viewer, system=system
+        )
         if not entries:
             return ""
 
@@ -467,8 +506,9 @@ class DjangoMemoryStore(MemoryStore):
                 lines.append(f"User feedback: {entry.user_feedback[:300]}")
         return "\n".join(lines)
 
-    async def get_stats(self) -> dict:
+    async def get_stats(self, *, viewer: int | None = None, system: bool = False) -> dict:
         """Return memory statistics."""
+        viewer = resolve_viewer(viewer, system, "memory.get_stats")
         await self._ensure_initialized()
 
         @sync_to_async(thread_sensitive=False)
@@ -476,8 +516,12 @@ class DjangoMemoryStore(MemoryStore):
             from zebra_agent_web.api.models import ConceptualMemoryModel, WorkflowMemoryModel
 
             return {
-                "workflow_memory_entries": WorkflowMemoryModel.objects.count(),
-                "conceptual_memory_entries": ConceptualMemoryModel.objects.count(),
+                "workflow_memory_entries": visible_to(
+                    WorkflowMemoryModel.objects.all(), viewer
+                ).count(),
+                "conceptual_memory_entries": visible_to(
+                    ConceptualMemoryModel.objects.all(), viewer
+                ).count(),
             }
 
         return await _get_counts()
@@ -486,8 +530,11 @@ class DjangoMemoryStore(MemoryStore):
     # Compaction (Tiered retention)
     # =========================================================================
 
-    async def get_entries_for_compaction(self, now: datetime) -> CompactionBatch:
+    async def get_entries_for_compaction(
+        self, now: datetime, *, viewer: int | None = None, system: bool = False
+    ) -> CompactionBatch:
         """Return entries that have crossed a tier boundary since last compaction."""
+        viewer = resolve_viewer(viewer, system, "memory.get_entries_for_compaction")
         from datetime import timedelta
 
         await self._ensure_initialized()
@@ -498,18 +545,16 @@ class DjangoMemoryStore(MemoryStore):
         def _query():
             from zebra_agent_web.api.models import ConceptualMemoryModel, WorkflowMemoryModel
 
-            warm_wf = WorkflowMemoryModel.objects.filter(
-                timestamp__lte=warm_cutoff, tier="hot"
-            ).exclude(timestamp__lte=cold_cutoff)
-            cold_wf = WorkflowMemoryModel.objects.filter(timestamp__lte=cold_cutoff).exclude(
-                tier="cold"
+            workflow = visible_to(WorkflowMemoryModel.objects.all(), viewer)
+            conceptual = visible_to(ConceptualMemoryModel.objects.all(), viewer)
+            warm_wf = workflow.filter(timestamp__lte=warm_cutoff, tier="hot").exclude(
+                timestamp__lte=cold_cutoff
             )
-            warm_cm = ConceptualMemoryModel.objects.filter(
-                last_updated__lte=warm_cutoff, tier="hot"
-            ).exclude(last_updated__lte=cold_cutoff)
-            cold_cm = ConceptualMemoryModel.objects.filter(last_updated__lte=cold_cutoff).exclude(
-                tier="cold"
+            cold_wf = workflow.filter(timestamp__lte=cold_cutoff).exclude(tier="cold")
+            warm_cm = conceptual.filter(last_updated__lte=warm_cutoff, tier="hot").exclude(
+                last_updated__lte=cold_cutoff
             )
+            cold_cm = conceptual.filter(last_updated__lte=cold_cutoff).exclude(tier="cold")
 
             return CompactionBatch(
                 warm_workflow=[_to_workflow_entry(m) for m in warm_wf],

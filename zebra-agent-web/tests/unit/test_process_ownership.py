@@ -7,6 +7,8 @@ The routes come from the URL config: a new task, process or run route fails
 from __future__ import annotations
 
 import asyncio
+import itertools
+import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,10 +36,15 @@ from zebra.core.models import (
 from zebra.definitions.loader import load_definition_from_yaml
 from zebra.tasks.base import TaskAction
 from zebra.tasks.registry import ActionRegistry
+from zebra_agent.knowledge import KnowledgeEntry
+from zebra_agent.memory import ConceptualMemoryEntry
 from zebra_agent.metrics import WorkflowRun
 from zebra_agent.storage.projects import InMemoryProjectStore
 from zebra_agent_web.api import bug_reports, bulk_tasks, manual_review, web_views
 from zebra_agent_web.api.models import (
+    ConceptualMemoryModel,
+    KnowledgeEntryModel,
+    LLMSpendModel,
     ProcessEventModel,
     ProcessInstanceModel,
     TaskInstanceModel,
@@ -45,10 +52,19 @@ from zebra_agent_web.api.models import (
 )
 from zebra_agent_web.api.ownership import active_run_users
 from zebra_agent_web.api.routing import websocket_urlpatterns
+from zebra_agent_web.knowledge_store import DjangoPersonalKnowledgeStore
+from zebra_agent_web.memory_store import DjangoMemoryStore
 from zebra_agent_web.metrics_store import DjangoMetricsStore
 from zebra_agent_web.middleware import get_current_user_id
 from zebra_agent_web.storage import DjangoStore
+from zebra_tasks.agent.consult_knowledge import ConsultKnowledgeAction
+from zebra_tasks.agent.consult_memory import ConsultMemoryAction
+from zebra_tasks.agent.record_metrics import RecordMetricsAction
+from zebra_tasks.agent.update_conceptual_memory import UpdateConceptualMemoryAction
 from zebra_tasks.commons.supervised import supervised_run_definition
+from zebra_tasks.knowledge.add import AddKnowledgeAction
+from zebra_tasks.llm.base import LLMResponse, TokenUsage
+from zebra_tasks.llm.usage import record_spend
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -211,7 +227,7 @@ async def _goal(zebra, prefix: str, user_id: int | None) -> dict[str, str]:
     done = await zebra.engine.create_process(WORK, properties={"goal": f"{MARKER} done", **who})
     await zebra.engine.start_process(done.id)
     ids["done"] = done.id
-    ids["event"] = (await zebra.store.load_process_events([done.id]))[0].id
+    ids["event"] = (await zebra.store.load_process_events([done.id], system=True))[0].id
 
     ids["done_run"] = f"{prefix}-done-run"
     await zebra.metrics.record_run(
@@ -403,7 +419,7 @@ async def test_bulk_cancel_skips_another_users_process(zebra, goal):
 
     mine = await zebra.alice.post(url, {"process_ids": [goal["root"]]})
     assert foreign.status_code == mine.status_code == 302
-    assert (await zebra.store.load_process(goal["root"])).state == ProcessState.FAILED
+    assert (await zebra.store.load_process(goal["root"], system=True)).state == ProcessState.FAILED
 
 
 async def test_bulk_inbox_actions_skip_another_users_tasks(zebra, goal):
@@ -425,7 +441,7 @@ async def test_bulk_inbox_actions_skip_another_users_tasks(zebra, goal):
     page = await zebra.alice.get(answer, {"bulk_task_ids": [goal["task"]]})
     assert MARKER in page.content.decode()
     await zebra.alice.post(clear, ids)
-    assert (await zebra.store.load_process(goal["root"])).state == ProcessState.FAILED
+    assert (await zebra.store.load_process(goal["root"], system=True)).state == ProcessState.FAILED
 
 
 async def test_a_bug_report_does_not_describe_another_users_process(zebra, goal):
@@ -493,9 +509,33 @@ async def test_a_process_with_no_user_is_the_owners(name, zebra):
     value = ids[ROUTES[name][1]]
 
     assert (await _call(zebra.alice, name, value, ids["event"])).status_code == 404
-    if name != "run_trace":  # finds runs through the user-scoped list, which has only yours
-        response = await _call(zebra.owner, name, value, ids["event"])
-        assert response.status_code in (200, 202, 302)
+    response = await _call(zebra.owner, name, value, ids["event"])
+    assert response.status_code in (200, 202, 302)
+
+
+async def test_a_goal_with_no_user_and_no_run_record_is_the_owners(zebra):
+    """Its run pages and its place in the lists, not only its process (#379)."""
+    await zebra.store.save_definition(WORK)
+    now = datetime.now(UTC)
+    await zebra.store.save_process(
+        ProcessInstance(
+            id="nobodys",
+            definition_id=WORK.id,
+            state=ProcessState.RUNNING,
+            properties={"goal": f"{MARKER} nobody's", "run_id": "nobodys-run"},
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    for url in ("/api/processes/", "/activity/"):
+        assert "nobodys" in (await zebra.owner.get(url)).content.decode(), url
+        assert "nobodys" not in (await zebra.alice.get(url)).content.decode(), url
+    for name in ("run_detail", "run_trace", "api_run_status"):
+        url = reverse(name, args=["nobodys-run"])
+        if name == "api_run_status":  # without a record it answers only once the goal has ended
+            await zebra.engine.fail_process("nobodys", "stopped")
+        assert (await zebra.owner.get(url)).status_code in (200, 302), name
+        assert (await zebra.alice.get(url)).status_code == 404, name
 
 
 async def test_waiting_system_work_is_listed_for_the_owner_only(zebra):
@@ -534,6 +574,125 @@ async def test_the_dreams_page_shows_system_work_to_the_owner_only(zebra):
 
 
 # --- tasks meant for the owner --------------------------------------------------------------
+
+
+class StartGoalAction(TaskAction):
+    """Starts a top-level process without saying whose it is."""
+
+    async def run(self, task, context) -> TaskResult:
+        await context.engine.create_process(WORK, properties={"started_by_step": True})
+        return TaskResult.ok()
+
+
+@pytest.mark.parametrize("in_subflow", [False, True], ids=["goal", "subflow"])
+async def test_steps_after_the_owners_approval_work_for_the_goals_user(
+    zebra, monkeypatch, in_subflow
+):
+    """The rest of the goal runs in the owner's request, but is still Alice's (#381)."""
+    alice, owner = (zebra.users[n].id for n in ("alice", "owner"))
+    memory, knowledge = DjangoMemoryStore(), DjangoPersonalKnowledgeStore()
+    zebra.engine.extras.update(
+        __memory_store__=memory, __knowledge_store__=knowledge, __metrics_store__=zebra.metrics
+    )
+    for uid, whose in ((alice, "alices"), (owner, "owners")):
+        await memory.save_conceptual_memory(
+            ConceptualMemoryEntry.create(f"garden {whose}-memory", [], "", user_id=uid)
+        )
+        await knowledge.add_entry(
+            KnowledgeEntry.create(uid, "facts", "garden", f"{whose}-knowledge")
+        )
+
+    class Model:
+        def __init__(self, context):
+            self.context = context
+
+        async def complete(self, messages, **_):
+            response = LLMResponse(
+                content='{"concept": "learnt", "recommended_workflows": []}',
+                tool_calls=None,
+                finish_reason="stop",
+                usage=TokenUsage(input_tokens=1, output_tokens=1, cost_usd=0.1),
+                model="m",
+            )
+            await record_spend(self.context, response)
+            return response
+
+    monkeypatch.setattr(
+        "zebra_tasks.agent.update_conceptual_memory.get_llm", lambda model, context: Model(context)
+    )
+    steps = {
+        "recall": ("consult_memory", ConsultMemoryAction, {"goal": "garden"}),
+        "know": ("consult_knowledge", ConsultKnowledgeAction, {"goal": "garden"}),
+        "learn": (
+            "update_conceptual_memory",
+            UpdateConceptualMemoryAction,
+            {"goal": "garden", "workflow_name": "W", "success": True},
+        ),
+        "add": (
+            "add_knowledge",
+            AddKnowledgeAction,
+            {"category": "facts", "key": "new", "value": "new-fact"},
+        ),
+        "record": (
+            "record_metrics",
+            RecordMetricsAction,
+            {"run_id": "after-run", "workflow_name": "W", "goal": MARKER, "success": True},
+        ),
+        "start": ("start_goal", StartGoalAction, {}),
+    }
+    for action, cls, _ in steps.values():
+        zebra.engine.actions.register_action(action, cls)
+    order = ["approve", *steps]
+    approve = TaskDefinition(
+        id="approve", name="Approve", auto=False, properties={"owner_only": True}
+    )
+    definition = ProcessDefinition(
+        id="approve-flow",
+        name="Approve Flow",
+        first_task_id="approve",
+        tasks={
+            "approve": approve,
+            **{
+                k: TaskDefinition(id=k, name=k, action=action, properties=props)
+                for k, (action, _, props) in steps.items()
+            },
+        },
+        routings=[
+            RoutingDefinition(id=b, source_task_id=a, dest_task_id=b)
+            for a, b in itertools.pairwise(order)
+        ],
+    )
+    whose = {"goal": "garden", "__user_id__": alice}
+    parent = None
+    if in_subflow:  # which carries no user itself
+        await zebra.store.save_definition(WORK)
+        parent, whose = (await zebra.engine.create_process(WORK, properties=whose)).id, {}
+    process = await zebra.engine.create_process(
+        definition, properties=whose, parent_process_id=parent
+    )
+    await zebra.engine.start_process(process.id)
+
+    submit = reverse("human_task_submit", args=[await _pending_task(zebra, process.id)])
+    assert (await zebra.owner.post(submit, {"response": "yes"})).status_code == 200
+
+    done = await zebra.store.load_process(process.id, system=True)
+    assert done.state == ProcessState.COMPLETE, done.properties.get("__error__")
+    seen = json.dumps(done.properties, default=str)
+    assert "alices-memory" in seen and "owners-" not in seen
+
+    async def users(model, **where):
+        return [u async for u in model.objects.filter(**where).values_list("user_id", flat=True)]
+
+    assert await users(ConceptualMemoryModel, concept="learnt") == [alice]
+    assert await users(WorkflowRunModel, id="after-run") == [alice]
+    assert await users(LLMSpendModel, process_id=process.id) == [alice]
+    started = {"properties__contains": "started_by_step", "definition_id": WORK.id}
+    assert await users(ProcessInstanceModel, **started) == [alice]
+    if in_subflow:  # knowledge steps need the user on their own process, and skip without one
+        assert await users(KnowledgeEntryModel, key="new") == []
+    else:
+        assert "alices-knowledge" in seen
+        assert await users(KnowledgeEntryModel, key="new") == [alice]
 
 
 async def _pending_task(zebra, process_id: str) -> str:
@@ -584,11 +743,11 @@ async def test_the_owner_approves_an_imported_workflow_on_another_users_goal(zeb
     # Clearing would stop Alice's goal, so the owner can only answer.
     cleared = await zebra.owner.post(reverse("bulk_clear"), {"bulk_task_ids": [task_id]})
     assert cleared["Location"] == "/tasks/?cleared=0"
-    assert (await zebra.store.load_process(root.id)).state != ProcessState.FAILED
+    assert (await zebra.store.load_process(root.id, system=True)).state != ProcessState.FAILED
 
     assert (await zebra.owner.get(form)).status_code == 200
     assert (await zebra.owner.post(submit, answer)).status_code == 200
-    assert (await zebra.store.load_process(wrapper.id)).state == ProcessState.COMPLETE
+    assert (await zebra.store.load_process(wrapper.id, system=True)).state == ProcessState.COMPLETE
 
 
 async def test_the_owner_reviews_another_users_bug_report(zebra):
@@ -626,7 +785,7 @@ async def test_a_goal_the_daemon_runs_stays_with_its_user(zebra, goal):
     process = await zebra.engine.create_process(ASK, properties={"__user_id__": alice_id})
     await zebra.engine.start_process(process.id)
     task_id = await _pending_task(zebra, process.id)
-    waiting = {t.id for t in await zebra.store.get_ready_tasks()}
+    waiting = {t.id for t in await zebra.store.get_ready_tasks(system=True)}
     assert waiting == {goal["task"], task_id}
 
     response = await zebra.alice.post(

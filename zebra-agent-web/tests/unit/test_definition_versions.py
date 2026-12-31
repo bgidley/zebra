@@ -86,7 +86,7 @@ async def _park_v3_ruling(wf_engine: WorkflowEngine) -> tuple[str, str]:
             "__task_output_zebra_review": {"response": ZEBRA_SAID},
         },
     )
-    running = await wf_engine.store.load_process(process.id)
+    running = await wf_engine.store.load_process(process.id, system=True)
     await wf_engine.store.save_process(running.model_copy(update={"state": ProcessState.RUNNING}))
     task = TaskInstance(
         id="ruling-v3",
@@ -122,7 +122,7 @@ async def test_parked_v3_ruling_renders_from_v3_after_v4_ships(
     process_id, task_id = await _park_v3_ruling(wf_engine)
     v4 = load_definition_from_yaml(V4_YAML.read_text())
     assert v4.version > 3  # the shipped built-in (v4 or later) is newer than the parked v3
-    process = await wf_engine.store.load_process(process_id)
+    process = await wf_engine.store.load_process(process_id, system=True)
     assert v4.id != process.definition_id
 
     assert await _deploy_v4(tmp_path) == 1
@@ -150,5 +150,5 @@ async def test_parked_v3_ruling_completes_after_v4_ships(wf_engine, identity, tm
 
     await wf_engine.complete_task(task_id, TaskResult.ok(output={"ruling": "O5 partial"}))
 
-    process = await wf_engine.store.load_process(process_id)
+    process = await wf_engine.store.load_process(process_id, system=True)
     assert process.state == ProcessState.COMPLETE

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
+from zebra.storage.viewer import owned_by
+
 from zebra_agent.storage.interfaces import EthicsAuditEntry, EthicsAuditStore
 
 logger = logging.getLogger(__name__)
@@ -38,8 +40,11 @@ class InMemoryEthicsAuditStore(EthicsAuditStore):
         to_date: datetime | None = None,
         limit: int = 50,
         offset: int = 0,
+        *,
+        viewer: int | None = None,
+        system: bool = False,
     ) -> list[EthicsAuditEntry]:
-        results = list(self._entries)
+        results = [e for e in self._entries if owned_by(e.user_id, viewer)]
 
         if approved is not None:
             results = [e for e in results if e.approved == approved]
@@ -53,8 +58,10 @@ class InMemoryEthicsAuditStore(EthicsAuditStore):
         results.sort(key=lambda e: e.evaluated_at, reverse=True)
         return results[offset : offset + limit]
 
-    async def get(self, entry_id: str) -> EthicsAuditEntry | None:
+    async def get(
+        self, entry_id: str, *, viewer: int | None = None, system: bool = False
+    ) -> EthicsAuditEntry | None:
         for entry in self._entries:
-            if entry.id == entry_id:
+            if entry.id == entry_id and owned_by(entry.user_id, viewer):
                 return entry
         return None

@@ -24,7 +24,7 @@ class MockStore:
     processes: dict[str, ProcessInstance] = field(default_factory=dict)
     definitions: dict[str, ProcessDefinition] = field(default_factory=dict)
 
-    async def load_process(self, process_id: str) -> ProcessInstance | None:
+    async def load_process(self, process_id: str, **_who) -> ProcessInstance | None:
         return self.processes.get(process_id)
 
     async def save_process(self, process: ProcessInstance) -> None:

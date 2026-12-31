@@ -3,6 +3,7 @@
 import logging
 
 from zebra.core.models import TaskInstance, TaskResult
+from zebra.storage.viewer import as_viewer
 from zebra.tasks.base import ExecutionContext, ParameterDef, TaskAction
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,9 @@ class PickEntriesForVerificationAction(TaskAction):
                 # Proposed by the dream-cycle knowledge review (F153): verify exactly these.
                 entries = []
                 for entry_id in review_ids:
-                    entry = await knowledge_store.get_entry(str(entry_id))
+                    entry = await knowledge_store.get_entry(
+                        str(entry_id), viewer=as_viewer(user_id)
+                    )
                     owned = entry is not None and str(entry.user_id) == str(user_id)
                     if owned and not entry.is_deleted:
                         entries.append(entry)

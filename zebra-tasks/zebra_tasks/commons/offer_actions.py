@@ -69,7 +69,8 @@ async def _runs_and_stats(library: Any, context: ExecutionContext, name: str) ->
     metrics = getattr(library, "metrics", None) or context.extras.get(METRICS_KEY)
     if metrics is None:
         return None, None
-    stats = await metrics.get_stats(name)
+    # system: counts of a shared workflow; the owner approves the offer they go into
+    stats = await metrics.get_stats(name, system=True)
     gym = None
     getter = getattr(metrics, "get_gym_scores", None)
     if callable(getter):
