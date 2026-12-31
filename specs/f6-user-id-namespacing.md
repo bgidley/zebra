@@ -12,7 +12,7 @@ metadata:
 
 **GitLab issue**: #6  
 **Requirement**: REQ-USR-002  
-**Status**: Implemented
+**Status**: Implemented; reads made fail-closed by #242 (`openspec/specs/user-data-scoping/spec.md`)
 
 ## Goal & scope
 
