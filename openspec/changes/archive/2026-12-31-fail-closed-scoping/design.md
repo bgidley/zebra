@@ -71,6 +71,11 @@ both steps. With no passkeys at all, registration stays open (first set-up, and
 recovery after an RP ID change). Whoever reaches the page first in that state can claim an account; that was
 so before and is left alone so the owner can never be locked out.
 
+## Known gaps (outcome review)
+
+- A dream cycle stores excerpts of every user's runs on its own process, which the Zebra's owner may open (#385).
+- A workflow that writes `__user_id__` can recall another user's knowledge and queue a goal as them (#384).
+
 ## Risks
 
 - A caller missed by the scan fails instead of leaking. The logs say which (`ViewerRequiredError`).
