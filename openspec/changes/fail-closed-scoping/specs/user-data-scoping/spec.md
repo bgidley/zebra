@@ -29,6 +29,10 @@ Task actions SHALL read stores as the user of the process's root, taken from the
 - **WHEN** the daemon runs a goal of A's while B has similar memories, lessons and runs
 - **THEN** only A's are given to the model, and the new conceptual memory belongs to A
 
+#### Scenario: Another user resumes the goal
+- **WHEN** the Zebra's owner approves a step on A's goal and the goal carries on inside the owner's request
+- **THEN** the following steps read A's memory and knowledge, and the memories, knowledge, runs, spend and processes they create belong to A
+
 #### Scenario: Upkeep action in a user's workflow
 - **WHEN** a user's workflow runs a dream-cycle action such as memory compaction
 - **THEN** it sees only that user's rows

@@ -19,6 +19,12 @@ design had it. A process with no user reads as `UNOWNED` (0): only rows with no 
 `__user_id__` in properties is not trusted for this, since a workflow can write properties. `save_process`
 sets the owner at creation only. `api/ownership.py` uses the same call, so there is one rule.
 
+**Whoever's request it is** (#381). A goal can resume inside another user's request, when the owner approves
+one of its steps. The engine runs every action inside `store.acting_for(process)`; the Django store makes the
+process's owner the current user meanwhile, so rows written with no user, and processes started without one,
+are the goal's user's too. Knowledge, trust and ethics-record actions still take the user from
+`__user_id__` (#384).
+
 **Upkeep** (`maintenance_scope`): the dream cycle and compaction read everybody's rows only when their
 process has no user. The same action in a user's workflow sees that user's rows.
 

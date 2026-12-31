@@ -8,6 +8,8 @@
 - [x] 2.2 Task actions read as the root process's user; upkeep through `maintenance_scope`
 - [x] 2.3 `api/ownership.py` (#370) asks the store who owns a process
 
+- [x] 2.4 Actions run as the process's owner in anyone's request (`acting_for`, #381)
+
 ## 3. Data
 - [x] 3.1 `zebra_llm_spend.user_id` (0041) and backfill from root processes (0042)
 - [x] 3.2 `clear_conceptual_memories` per user; learnt memories stamped

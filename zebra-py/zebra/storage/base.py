@@ -183,6 +183,15 @@ class StateStore(ABC):
             root = parent
         return as_viewer((root.properties or {}).get("__user_id__")) or None
 
+    @asynccontextmanager
+    async def acting_for(self, process: ProcessInstance) -> AsyncIterator[None]:
+        """The engine runs *process*'s actions inside this (#381).
+
+        A store with a "current user" makes it the process's owner meanwhile: a goal may be
+        running inside the request of someone else, who approved one of its steps.
+        """
+        yield
+
     async def _owned_by(self, row: Any, viewer: int) -> bool:
         """Whether *viewer* owns the process a row belongs to (``scoped_read``)."""
         process = (

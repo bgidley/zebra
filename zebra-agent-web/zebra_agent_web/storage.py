@@ -32,7 +32,7 @@ from zebra.storage.viewer import as_viewer
 from zebra_agent.projects import ProjectNotFoundError
 
 from zebra_agent_web.locking import first_for_update
-from zebra_agent_web.middleware import get_current_user_id
+from zebra_agent_web.middleware import _current_user_id_var, get_current_user_id
 from zebra_agent_web.scoping import may_see, resolve_viewer, visible_to
 
 from .api.models import (
@@ -370,6 +370,15 @@ class DjangoStore(StateStore):
     async def process_owner(self, process: ProcessInstance) -> int | None:
         """The user of the process's root process (the stored column, not the property)."""
         return await sync_to_async(root_user_id, thread_sensitive=False)(process.id)
+
+    @asynccontextmanager
+    async def acting_for(self, process: ProcessInstance) -> AsyncIterator[None]:
+        """Make the process's owner the current user, whoever's request this is (#381)."""
+        token = _current_user_id_var.set(await self.process_owner(process))
+        try:
+            yield
+        finally:
+            _current_user_id_var.reset(token)
 
     def _model_to_process(self, model: ProcessInstanceModel) -> ProcessInstance:
         """Convert Django model to ProcessInstance."""

@@ -871,14 +871,15 @@ class WorkflowEngine:
             try:
                 action = self.actions.get_action(task_def.action)
 
-                # Run construct if defined
-                await action.on_construct(task, context)
+                async with self.store.acting_for(process):
+                    # Run construct if defined
+                    await action.on_construct(task, context)
 
-                # Run main action
-                result = await action.run(task, context)
+                    # Run main action
+                    result = await action.run(task, context)
 
-                # Run destruct
-                await action.on_destruct(task, context)
+                    # Run destruct
+                    await action.on_destruct(task, context)
 
             except ActionNotFoundError:
                 result = TaskResult.fail(f"Action '{task_def.action}' not found")
@@ -1162,7 +1163,8 @@ class WorkflowEngine:
                 ),
                 extras=self.extras,
             )
-            await action.run(task, context)
+            async with self.store.acting_for(process):
+                await action.run(task, context)
         except Exception as e:
             logger.error(f"Error running process construct: {e}")
             raise ExecutionError(f"Process construct failed: {e}")
@@ -1193,7 +1195,8 @@ class WorkflowEngine:
                 task_definition=TaskDefinition(id="__process_destruct__", name="Process Destruct"),
                 extras=self.extras,
             )
-            await action.run(task, context)
+            async with self.store.acting_for(process):
+                await action.run(task, context)
         except Exception as e:
             logger.error(f"Error running process destruct: {e}")
             # Don't raise - process completion should still happen
