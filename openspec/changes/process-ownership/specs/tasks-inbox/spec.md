@@ -30,3 +30,18 @@
 #### Scenario: Another user's goal
 - **WHEN** another user's goal waits on a task that is not `owner_only`
 - **THEN** it is not listed, and the badge and the dashboard strip do not count it
+
+### Requirement: Bulk actions follow the inbox
+Bulk answer and clear SHALL act only on items the inbox lists for the user. Tasks marked `owner_only` SHALL NOT be answered together. An `owner_only` task on another user's goal SHALL NOT be cleared: clearing stops the goal, which is not the owner's, so the owner answers it instead.
+
+#### Scenario: Id not in the inbox
+- **WHEN** a submitted id is unknown, already answered, on a finished process or on another user's goal
+- **THEN** it is ignored
+
+#### Scenario: Owner-only task
+- **WHEN** a user who is not the owner clears an `owner_only` task
+- **THEN** the task is unchanged
+
+#### Scenario: Owner-only task on another user's goal
+- **WHEN** the Zebra's owner clears an `owner_only` task on another user's goal
+- **THEN** the task and the goal are unchanged

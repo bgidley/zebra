@@ -36,7 +36,7 @@ from zebra.tasks.base import TaskAction
 from zebra.tasks.registry import ActionRegistry
 from zebra_agent.metrics import WorkflowRun
 from zebra_agent.storage.projects import InMemoryProjectStore
-from zebra_agent_web.api import bug_reports, manual_review, web_views
+from zebra_agent_web.api import bug_reports, bulk_tasks, manual_review, web_views
 from zebra_agent_web.api.models import (
     ProcessEventModel,
     ProcessInstanceModel,
@@ -278,6 +278,8 @@ ROUTES = {
 #: Routes under the same paths that name no id: covered by the tests named here.
 NO_ID = {
     "bulk_cancel_processes": "test_bulk_cancel_skips_another_users_process",
+    "bulk_answer": "test_bulk_inbox_actions_skip_another_users_tasks",
+    "bulk_clear": "test_bulk_inbox_actions_skip_another_users_tasks",
     "pending_tasks": "LISTS",
     "api_processes_list": "LISTS",
     "api_review_tasks_list": "LISTS",
@@ -401,6 +403,28 @@ async def test_bulk_cancel_skips_another_users_process(zebra, goal):
 
     mine = await zebra.alice.post(url, {"process_ids": [goal["root"]]})
     assert foreign.status_code == mine.status_code == 302
+    assert (await zebra.store.load_process(goal["root"], system=True)).state == ProcessState.FAILED
+
+
+async def test_bulk_inbox_actions_skip_another_users_tasks(zebra, goal):
+    answer, clear = reverse("bulk_answer"), reverse("bulk_clear")
+    ids = {"bulk_task_ids": [goal["task"], goal["flagged"]]}
+    before = await _snapshot()
+
+    for other in (zebra.bob, zebra.owner):
+        for response in (
+            await other.get(answer, ids),
+            await other.post(answer, {**ids, "response": "hi"}),
+            await other.post(clear, ids),
+        ):
+            assert response.status_code == 302
+            assert MARKER not in response.content.decode()
+    await asyncio.gather(*bulk_tasks._background)
+    assert await _snapshot() == before
+
+    page = await zebra.alice.get(answer, {"bulk_task_ids": [goal["task"]]})
+    assert MARKER in page.content.decode()
+    await zebra.alice.post(clear, ids)
     assert (await zebra.store.load_process(goal["root"], system=True)).state == ProcessState.FAILED
 
 
@@ -535,6 +559,7 @@ async def test_the_owner_approves_an_imported_workflow_on_another_users_goal(zeb
     inbox = (await zebra.owner.get("/tasks/")).content.decode()
     assert f'href="{form}"' in inbox
     assert f"/processes/{root.id}/trace/" not in inbox
+    assert f'name="bulk_task_ids" value="{task_id}"' not in inbox
     assert form not in (await zebra.alice.get("/tasks/")).content.decode()
     for process in (root, wrapper):
         url = reverse("process_trace", args=[process.id])
@@ -546,6 +571,11 @@ async def test_the_owner_approves_an_imported_workflow_on_another_users_goal(zeb
     assert (await zebra.alice.post(api, {}, content_type="application/json")).status_code == 403
     assert (await zebra.bob.get(form)).status_code == 404
     assert (await zebra.bob.post(submit, answer)).status_code == 404
+
+    # Clearing would stop Alice's goal, so the owner can only answer.
+    cleared = await zebra.owner.post(reverse("bulk_clear"), {"bulk_task_ids": [task_id]})
+    assert cleared["Location"] == "/tasks/?cleared=0"
+    assert (await zebra.store.load_process(root.id, system=True)).state != ProcessState.FAILED
 
     assert (await zebra.owner.get(form)).status_code == 200
     assert (await zebra.owner.post(submit, answer)).status_code == 200

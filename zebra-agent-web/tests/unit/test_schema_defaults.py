@@ -1,6 +1,6 @@
 """Template defaults in human task forms (#98): nested dict keys resolve at any depth."""
 
-from zebra_agent_web.api.web_views import _resolve_schema_defaults
+from zebra.forms import resolve_schema_templates as _resolve_schema_defaults
 
 
 def resolve(default: str, props: dict) -> str:
