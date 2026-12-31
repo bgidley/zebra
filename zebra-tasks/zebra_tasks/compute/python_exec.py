@@ -145,8 +145,10 @@ class PythonExecAction(TaskAction):
                 return TaskResult.fail(f"Syntax error: {e}")
 
             # Build execution environment
-            exec_globals = self._build_globals(context)
-            exec_locals = {"result": None}
+            # One namespace: with separate locals, functions and comprehensions in the
+            # code could not see its own top-level names (#373)
+            namespace = self._build_globals(context)
+            namespace["result"] = None
 
             # Capture output
             stdout_capture = io.StringIO()
@@ -155,12 +157,12 @@ class PythonExecAction(TaskAction):
             # Execute code
             if capture_prints:
                 with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-                    exec(code, exec_globals, exec_locals)
+                    exec(code, namespace)
             else:
-                exec(code, exec_globals, exec_locals)
+                exec(code, namespace)
 
             # Get result
-            result = exec_locals.get("result")
+            result = namespace.get("result")
             stdout_output = stdout_capture.getvalue()
             stderr_output = stderr_capture.getvalue()
 

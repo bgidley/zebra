@@ -6,10 +6,12 @@ import pytest
 import yaml
 import zebra
 from zebra.core.engine import WorkflowEngine
+from zebra.core.models import ProcessState
 from zebra.definitions.loader import load_definition, load_definition_from_dict
 from zebra.storage.memory import InMemoryStore
 from zebra.tasks.base import ExecutionContext
 from zebra.tasks.registry import ActionRegistry
+from zebra_tasks.compute.python_exec import PythonExecAction
 from zebra_tasks.compute.sandbox import ALLOWED_MODULES, check_task_code, describe_contract
 
 import zebra_agent
@@ -108,6 +110,14 @@ class TestSaveTimeCheck:
             lib.save(workflow_with(f"{builtin}('x')"), writer="human")
         assert f"task 'a' python_exec: use of blocked builtin '{builtin}'" in str(err.value)
 
+    @pytest.mark.parametrize("name", ["globals", "locals"])
+    def test_namespace_lookup_is_refused_and_points_to_props(self, lib, name):
+        with pytest.raises(WorkflowContractError) as err:
+            lib.save(workflow_with(f"result = {name}().get('news')"), writer="human")
+        assert f"task 'a' python_exec: use of '{name}()'" in str(err.value)
+        assert "`props`" in str(err.value)
+        assert list(lib.library_path.rglob("*.yaml")) == []
+
     def test_allowed_code_saves(self, lib):
         assert lib.save(
             workflow_with("import json\nresult = json.dumps(1)"), writer="human"
@@ -126,6 +136,60 @@ class TestSaveTimeCheck:
             lib.save(workflow_with("import os"), writer="human")
         assert path.read_text() == before
         assert list(lib.library_path.rglob("*.yaml")) == [path]
+
+
+ROUTED = """name: "Routed"
+first_task: a
+tasks:
+  a: {{name: A, auto: false}}
+  b: {{name: B, action: python_exec, properties: {{code: "result = 1"}}}}
+routings:
+  - from: a
+    to: b
+{condition}
+"""
+
+
+class TestRoutingConditions:
+    """#373: the engine treats an unknown condition as true, so save() refuses it."""
+
+    @pytest.fixture
+    def lib(self, tmp_path):
+        return WorkflowLibrary(tmp_path / "workflows")
+
+    @pytest.mark.parametrize(
+        "condition", ["{{check.status}} == 'valid'", "not str(x).startswith('y')", "approved"]
+    )
+    def test_unknown_condition_is_refused(self, lib, condition):
+        with pytest.raises(WorkflowContractError) as err:
+            lib.save(ROUTED.format(condition=f'    condition: "{condition}"'), writer="human")
+        assert "routing 'a' -> 'b': unknown condition" in str(err.value)
+        assert condition in str(err.value).replace("\\", "")
+        assert list(lib.library_path.rglob("*.yaml")) == []
+
+    @pytest.mark.parametrize("condition", ["", "    condition: route_name\n    name: go"])
+    def test_known_or_no_condition_saves(self, lib, condition):
+        assert lib.save(ROUTED.format(condition=condition), writer="human").exists()
+
+
+async def test_stored_workflow_with_unknown_condition_still_runs(tmp_path):
+    """Refused on save (#373), but a file already in the library runs as it did before."""
+    lib = WorkflowLibrary(tmp_path / "workflows")
+    lib.ensure_initialized()
+    text = ROUTED.format(condition="    condition: \"{{x}} == 'y'\"")
+    text = text.replace("auto: false", 'action: python_exec, properties: {code: "result = 0"}')
+    (lib.library_path / "routed.yaml").write_text(text)
+    registry = ActionRegistry()
+    registry.register_defaults()
+    registry.register_action("python_exec", PythonExecAction)
+    engine = WorkflowEngine(InMemoryStore(), registry)
+
+    process = await engine.create_process(lib.get_workflow("Routed"))
+    await engine.start_process(process.id)
+
+    process = await engine.store.load_process(process.id)
+    assert process.state == ProcessState.COMPLETE
+    assert "__task_output_b" in process.properties
 
 
 def _python_exec_tasks(path: Path) -> list[tuple[str, str]]:
@@ -158,3 +222,13 @@ class TestShippedWorkflows:
         # Templated snippets (compute.yaml's "{{code}}") are skipped, not verified
         assert ("compute.yaml", "execute") in skipped
         assert ("compute.yaml", "execute") not in checked
+
+    def test_shipped_routing_conditions_are_known(self):
+        # File Processor still branches on expressions; tracked separately (#374)
+        bad = {
+            path.name
+            for d in INVENTORIES.values()
+            for path in d.glob("*.yaml")
+            if WorkflowLibrary._condition_errors(load_definition(path))
+        }
+        assert bad == {"file_processor.yaml"}

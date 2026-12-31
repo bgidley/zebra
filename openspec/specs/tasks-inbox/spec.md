@@ -40,7 +40,7 @@ The inbox page, the nav needs-you badge and the dashboard Needs-you strip SHALL 
 - **THEN** the badge count equals the number of inbox rows, which equals the number of items behind the dashboard strip
 
 ### Requirement: Answer tasks together
-The inbox SHALL let the user select several human tasks that ask the same question and answer them with one form. Tasks ask the same question only when their workflow, task, editable fields, prefilled values and routes are the same. The form SHALL show each task's goal and read-only details. Answers SHALL be sent in the background, and a task being answered SHALL NOT be listed in the inbox. A task whose answer could not be stored SHALL be listed again.
+The inbox SHALL let the user select several human tasks that ask the same question and answer them with one form. Tasks ask the same question only when their workflow, task, editable fields, prefilled values and routes are the same. The form SHALL show each task's goal, title, read-only details and earlier task outputs, as its own page does. Answers SHALL be sent in the background, and a task being answered SHALL NOT be listed in the inbox. A task whose answer could not be stored SHALL be listed again.
 
 #### Scenario: One answer for the same question
 - **WHEN** the user selects three tasks asking the same question and submits one valid answer
@@ -58,6 +58,21 @@ The inbox SHALL let the user select several human tasks that ask the same questi
 - **WHEN** completing one of the selected tasks raises an error before its answer is stored
 - **THEN** the other tasks are still answered and the failed one is listed again
 
+#### Scenario: The workflow cannot move on
+- **WHEN** an answer is stored but its process cannot be locked to carry on
+- **THEN** the task is put back and listed again
+
+#### Scenario: Goal hangs after the answer
+- **WHEN** a goal is still running after the goal time limit
+- **THEN** it is failed and the remaining answers are sent
+
+### Requirement: Malformed forms do not hide the inbox
+A task whose form is malformed SHALL still be listed and SHALL be clearable, but not answerable together with others.
+
+#### Scenario: Malformed form
+- **WHEN** one waiting task's schema has `required: null`
+- **THEN** the inbox lists it along with every other item
+
 ### Requirement: Clear tasks
 The inbox SHALL let the user clear any selection of items after a confirmation. Clearing SHALL fail each item's process and its unfinished ancestors, and SHALL leave items that were not selected unchanged.
 
@@ -66,8 +81,8 @@ The inbox SHALL let the user clear any selection of items after a confirmation. 
 - **THEN** both processes are FAILED, neither is listed, and other items still are
 
 #### Scenario: Task in a subflow
-- **WHEN** the user clears a task whose process has a running parent
-- **THEN** the parent is FAILED too
+- **WHEN** the user clears a task in a subflow its parent goal is waiting for
+- **THEN** both are FAILED and no further step of the parent runs
 
 ### Requirement: Bulk actions follow the inbox
 Bulk answer and clear SHALL act only on items the inbox lists for the user. Tasks marked `owner_only` SHALL NOT be answered together, and SHALL be cleared only by the Zebra's owner.

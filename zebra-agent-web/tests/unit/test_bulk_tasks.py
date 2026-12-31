@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from types import SimpleNamespace
 
 import pytest
 from zebra.core.engine import MANUAL_REVIEW_FLAG, WorkflowEngine
@@ -41,6 +42,22 @@ class Carry(TaskAction):
             await Carry.gate.wait()
         Carry.seen.append(context.process.id)
         return TaskResult.ok(output="done")
+
+
+class Spawn(TaskAction):
+    """Starts a "stuck" goal as a subflow and waits for it."""
+
+    async def run(self, task: TaskInstance, context: ExecutionContext) -> TaskResult:
+        if context.subflow_results is not None:
+            return TaskResult.ok(output="resumed")
+        definition = await context.store.load_definition("stuck")
+        child = await context.engine.create_process(
+            definition,
+            properties={"goal": "child", "what": "it broke"},
+            parent_process_id=context.process.id,
+            parent_task_id=task.id,
+        )
+        return TaskResult.suspend([child.id])
 
 
 def _stuck(**changes) -> dict:
@@ -83,6 +100,7 @@ async def wf(monkeypatch):
     inbox.answering.clear()
     registry = ActionRegistry()
     registry.register_action("carry", Carry)
+    registry.register_action("spawn", Spawn)
     wf_engine = WorkflowEngine(InMemoryStore(), registry)
     for definition in (
         _definition("stuck", "Main Loop", _stuck()),
@@ -100,6 +118,7 @@ async def wf(monkeypatch):
     monkeypatch.setattr(agent_engine, "ensure_initialized", _noop)
     monkeypatch.setattr(engine, "get_store", lambda: wf_engine.store)
     monkeypatch.setattr(engine, "get_engine", lambda: wf_engine)
+    monkeypatch.setattr(agent_engine, "get_agent_loop", lambda: SimpleNamespace(goal_timeout=30))
     yield wf_engine
     inbox.answering.clear()
 
@@ -333,6 +352,57 @@ async def test_ids_not_in_the_inbox_are_ignored(authenticated_async_client, wf):
     assert Carry.seen == [a]
 
 
+async def test_answer_refused_by_the_process_lock_comes_back(
+    authenticated_async_client, wf, monkeypatch
+):
+    pid, task = await _ask(wf)
+    acquire = wf.store.acquire_lock
+
+    async def _refused(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(wf.store, "acquire_lock", _refused)
+    await authenticated_async_client.post(ANSWER, _form(task, decision="retry"))
+    await _settle()
+    assert await _waiting(wf) == [task]
+
+    monkeypatch.setattr(wf.store, "acquire_lock", acquire)
+    await authenticated_async_client.post(ANSWER, _form(task, decision="retry"))
+    await _settle()
+    assert await _state(wf, pid) == ProcessState.COMPLETE
+
+
+async def test_hung_goal_is_failed_and_does_not_hold_up_the_rest(
+    authenticated_async_client, wf, monkeypatch
+):
+    monkeypatch.setattr(agent_engine, "get_agent_loop", lambda: SimpleNamespace(goal_timeout=0.05))
+    asked = [await _ask(wf) for _ in range(4)]
+    Carry.gate = asyncio.Event()  # never set
+
+    await authenticated_async_client.post(ANSWER, _form(*(t for _, t in asked), decision="retry"))
+    await _settle()
+
+    assert {await _state(wf, p) for p, _ in asked} == {ProcessState.FAILED}
+    assert inbox.answering == set()
+
+
+async def test_page_shows_what_the_single_page_shows(authenticated_async_client, wf):
+    schema = _stuck() | {"title": "Review #{{issue}}"}
+    await wf.store.save_definition(_definition("review", "Review", schema))
+    ids = []
+    for issue in ("12", "15"):
+        _, task = await _ask(
+            wf, "review", issue=issue, __task_output_carry={"response": f"draft {issue}"}
+        )
+        ids.append(task)
+
+    html = (await authenticated_async_client.get(ANSWER, _form(*ids))).content.decode()
+
+    for text in ("Review #12", "Review #15", "draft 12", "draft 15"):
+        assert text in html
+    assert re.search(r"<h1[^>]*>Ask</h1>", html)
+
+
 # --- clearing ----------------------------------------------------------------------------
 
 
@@ -359,15 +429,28 @@ async def test_clear_mixed_selection(authenticated_async_client, wf):
 
 
 async def test_clear_stops_the_parent_goal(authenticated_async_client, wf):
-    await wf.store.save_process(
-        ProcessInstance(id="root", definition_id="stuck", state=ProcessState.RUNNING, properties={})
+    """The parent waits on the cleared child; it must be failed, not resumed."""
+    parent = ProcessDefinition(
+        id="parent",
+        name="Parent",
+        first_task_id="spawn",
+        tasks={
+            "spawn": TaskDefinition(id="spawn", name="Spawn", action="spawn", auto=True),
+            "carry": TaskDefinition(id="carry", name="Carry", action="carry", auto=True),
+        },
+        routings=[RoutingDefinition(id="r1", source_task_id="spawn", dest_task_id="carry")],
     )
-    child, task = await _ask(wf, parent="root")
+    await wf.store.save_definition(parent)
+    root = await wf.create_process(parent, properties={"goal": "news"})
+    await wf.start_process(root.id)
+    [child] = await wf.store.list_child_processes(root.id)
+    [task] = await _waiting(wf)
 
     await authenticated_async_client.post(CLEAR, _form(task))
 
-    assert await _state(wf, child) == ProcessState.FAILED
-    assert await _state(wf, "root") == ProcessState.FAILED
+    assert await _state(wf, child.id) == ProcessState.FAILED
+    assert await _state(wf, root.id) == ProcessState.FAILED
+    assert Carry.seen == []
 
 
 @pytest.mark.parametrize("owner", [True, False])
@@ -412,3 +495,18 @@ async def test_inbox_offers_repeated_questions(authenticated_async_client, wf):
     [offered] = re.findall(r'data-select-question="([^"]+)"', html)
     assert keys.count(offered) == 2
     assert "Cleared 3 tasks." in html
+
+
+@pytest.mark.parametrize("broken", [{"required": None}, {"required": True}, {"properties": None}])
+async def test_malformed_form_does_not_hide_the_inbox(authenticated_async_client, wf, broken):
+    await wf.store.save_definition(_definition("broken", "Broken", _stuck() | broken))
+    pid, bad = await _ask(wf, "broken")
+    _, good = await _ask(wf)
+
+    html = (await authenticated_async_client.get("/tasks/")).content.decode()
+
+    assert re.findall(r'data-inbox-item="([^"]+)"', html) == [bad, good]
+    response = await authenticated_async_client.get(ANSWER, _form(bad))
+    assert response.status_code == 409
+    await authenticated_async_client.post(CLEAR, _form(bad))
+    assert await _state(wf, pid) == ProcessState.FAILED

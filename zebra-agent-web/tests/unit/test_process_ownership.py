@@ -572,6 +572,15 @@ async def test_the_owner_approves_an_imported_workflow_on_another_users_goal(zeb
     assert (await zebra.bob.get(form)).status_code == 404
     assert (await zebra.bob.post(submit, answer)).status_code == 404
 
+    # Approvals are answered one at a time (#372), even by the owner posting the id.
+    ids = {"bulk_task_ids": [task_id]}
+    refused = await zebra.owner.post(reverse("bulk_answer"), {**ids, **answer})
+    assert refused.status_code == 409
+    for client in (zebra.alice, zebra.bob):
+        ignored = await client.post(reverse("bulk_answer"), {**ids, **answer})
+        assert ignored["Location"] == "/tasks/"
+    assert await _pending_task(zebra, wrapper.id) == task_id
+
     # Clearing would stop Alice's goal, so the owner can only answer.
     cleared = await zebra.owner.post(reverse("bulk_clear"), {"bulk_task_ids": [task_id]})
     assert cleared["Location"] == "/tasks/?cleared=0"

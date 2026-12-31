@@ -39,6 +39,7 @@ from zebra_agent_web.api.ownership import (
     system_process_filter,
     viewer_for,
 )
+from zebra_agent_web.api.task_schema import prior_outputs
 from zebra_agent_web.api.task_schema import task_schema as _task_schema
 from zebra_agent_web.api.thoughts import recent_thoughts, thoughts_for_process
 
@@ -2347,33 +2348,6 @@ async def human_task_form(request, task_id):
     ]
     routes = get_routes_from_definition(task.task_definition_id, routings)
 
-    # Collect prior task outputs so the template can show them as context.
-    # Only include __task_output_* values, labelled by their task definition name,
-    # so the user can see what earlier tasks produced before filling in this form.
-    # A task whose form already shows what matters opts out (#215).
-    show_prior = task_def.properties.get("show_prior_outputs", True) is not False
-    prior_outputs = {}
-    for key, value in proc_props.items() if show_prior else ():
-        if key.startswith("__task_output_"):
-            task_def_id = key[len("__task_output_") :]
-            label = (
-                definition.tasks[task_def_id].name
-                if task_def_id in definition.tasks
-                else task_def_id
-            )
-            # Extract the human-readable part: if the output is a dict with a
-            # "response" key (common LLM action pattern), show just that string.
-            if isinstance(value, dict) and "response" in value:
-                display_value = value["response"]
-            else:
-                display_value = value
-            # A generated form schema (#179) is rendered as the form, not shown raw
-            if isinstance(display_value, dict) and isinstance(
-                display_value.get("properties"), dict
-            ):
-                continue
-            prior_outputs[label] = display_value
-
     context = {
         "task": {
             "id": task.id,
@@ -2390,7 +2364,7 @@ async def human_task_form(request, task_id):
         "routes": routes,
         "process_name": definition.name,
         "form_description": schema.get("description", ""),
-        "prior_outputs": prior_outputs,
+        "prior_outputs": prior_outputs(definition, task_def, proc_props),
     }
 
     if request.headers.get("HX-Request"):

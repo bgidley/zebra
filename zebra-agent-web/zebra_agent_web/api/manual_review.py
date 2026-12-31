@@ -140,8 +140,12 @@ async def fail_review_task(
 
 
 async def fail_run(wf_engine: WorkflowEngine, process_id: str, reason: str) -> list[str]:
-    """Fail a process and every unfinished ancestor; returns the IDs that were failed."""
-    failed: list[str] = []
+    """Fail a process and every unfinished ancestor; returns the IDs that were failed.
+
+    The top-level process goes first. Failing a child first would resume the parent
+    task waiting on it, and the goal would carry on (#372).
+    """
+    unfinished: list[str] = []
     current: str | None = process_id
     seen: set[str] = set()
     while current and current not in seen:
@@ -150,10 +154,14 @@ async def fail_run(wf_engine: WorkflowEngine, process_id: str, reason: str) -> l
         if process is None:
             break
         if process.state not in _TERMINAL:
-            await wf_engine.fail_process(process.id, reason)
-            failed.append(process.id)
+            unfinished.append(process.id)
         current = process.parent_process_id
-    return failed
+    for pid in reversed(unfinished):
+        # Failing an ancestor fails its live children, so this one may be done already
+        process = await wf_engine.store.load_process(pid)
+        if process is not None and process.state not in _TERMINAL:
+            await wf_engine.fail_process(pid, reason)
+    return unfinished
 
 
 def _run_in_background(wf_engine: WorkflowEngine, task_id: str) -> None:

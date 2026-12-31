@@ -633,6 +633,10 @@ class WorkflowEngine:
 
         Returns:
             List of new TaskInstances created as a result of routing
+
+        If the workflow cannot move on from the task (e.g. its process is locked by
+        another engine), the task is put back as it was so it can be completed again,
+        and the error is raised (#372).
         """
         task = await self._load_task(task_id)
 
@@ -640,6 +644,9 @@ class WorkflowEngine:
             raise InvalidStateTransitionError(
                 f"Task {task_id} is in state {task.state}, expected READY or RUNNING"
             )
+
+        waiting = task
+        known_task_ids = {t.id for t in await self.store.load_tasks_for_process(task.process_id)}
 
         # Update task with result
         # Store full result as dict to preserve next_route for routing conditions
@@ -660,15 +667,40 @@ class WorkflowEngine:
 
         await self.store.save_task(task)
 
-        # Store result in process properties for later reference
-        process = await self._load_process(task.process_id)
-        if result and result.output is not None:
-            process.properties[f"__task_output_{task.task_definition_id}"] = result.output
-            process = process.model_copy(update={"updated_at": datetime.now(UTC)})
-            await self.store.save_process(process)
-        await self._journal_task_end(process, task)
+        try:
+            # Store result in process properties for later reference
+            process = await self._load_process(task.process_id)
+            if result and result.output is not None:
+                process.properties[f"__task_output_{task.task_definition_id}"] = result.output
+                process = process.model_copy(update={"updated_at": datetime.now(UTC)})
+                await self.store.save_process(process)
+            await self._journal_task_end(process, task)
 
-        return await self.transition_task(task_id)
+            return await self.transition_task(task_id)
+        except Exception:
+            await self._reopen_if_not_routed(waiting, known_task_ids)
+            raise
+
+    async def _reopen_if_not_routed(self, task: TaskInstance, known_task_ids: set[str]) -> None:
+        """Put back a task whose completion failed before the workflow moved on from it.
+
+        A completed task is deleted once it has routed. One left COMPLETE with no new
+        task on its process would strand the process: nothing re-routes it.
+        """
+        try:
+            stored = await self.store.load_task(task.id)
+            process = await self.store.load_process(task.process_id)
+            if stored is None or stored.state != TaskState.COMPLETE:
+                return
+            if process is None or process.state in _TERMINAL_PROCESS_STATES:
+                return
+            tasks = await self.store.load_tasks_for_process(task.process_id)
+            if any(t.id not in known_task_ids for t in tasks):
+                return
+            await self.store.save_task(task)
+            logger.warning("Task %s could not be completed; it is waiting again", task.id)
+        except Exception:
+            logger.exception("Could not put back task %s", task.id)
 
     async def retry_task(self, task_id: str, execute: bool = True) -> TaskInstance:
         """Retry a task that recovery flagged for manual review (#130).
